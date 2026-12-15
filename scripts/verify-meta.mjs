@@ -31,7 +31,7 @@ import { readFileSync, readdirSync, existsSync, statSync, realpathSync } from 'n
 import { dirname, resolve, relative, isAbsolute, extname, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const root = dirname(fileURLToPath(import.meta.url)).replace(/\/scripts$/, '')
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const selfUrl = import.meta.url
 
 const failures = []

@@ -236,7 +236,13 @@ async function resolveRootSessionId(ctx: Context, sessionId: string, notes: stri
 /** One lane being assembled, before its spans and tasks are attached. */
 interface LaneDraft {
   id: string
+  /** What the lane head shows: the human task name when one exists. */
   name: string
+  /**
+   * The underlying short agent name (catalog v3 `name`, e.g. `domain-config`) when
+   * {@link name} is a longer task title. Hover-only; identity remains {@link id}.
+   */
+  shortName?: string
   role: 'lead' | 'teammate' | 'unknown'
   /** The member's own session id — the lane's log and the live-agent key. */
   sessionId?: string
@@ -307,12 +313,18 @@ function leadDraft(rootSessionId: string, rootTeam: FoldedTeam, leadView: TeamMe
 /** Build one teammate lane draft from the projection and/or the log journal. */
 function teammateDraft(view: TeamMemberViewLike, memberId: string, journal: FoldedTeamMember | undefined): LaneDraft {
   const viewStatus = text(view.status)
+  const viewName = text(view.name)
+  // The task name wins for DISPLAY; the member's short name stays available for
+  // hover and for the board's ownerName matching (which reads the journal index).
+  const displayName = journal?.taskName ?? viewName ?? journal?.name ?? memberId
+  const shortName = viewName ?? journal?.name
   const draft: LaneDraft = {
     id: memberId,
-    name: text(view.name) ?? journal?.name ?? memberId,
+    name: displayName,
     role: 'teammate',
     sessionId: memberId,
   }
+  if (shortName !== undefined && shortName !== displayName) draft.shortName = shortName
   if (viewStatus !== undefined) draft.viewStatus = viewStatus
   const phase = phaseFromViewStatus(viewStatus) ?? journal?.phase
   if (phase !== undefined) draft.phase = phase
@@ -329,13 +341,14 @@ function teammateDraft(view: TeamMemberViewLike, memberId: string, journal: Fold
 function teammateDraftFromJournal(member: FoldedTeamMember): LaneDraft {
   const draft: LaneDraft = {
     id: member.id,
-    name: member.name,
+    name: member.taskName ?? member.name,
     role: 'teammate',
     sessionId: member.id,
   }
+  if (member.taskName !== undefined && member.taskName !== member.name) draft.shortName = member.name
   // Only when the journal actually said so. A catalog row carries no phase.
   if (member.phase !== undefined) draft.phase = member.phase
-  if (member.nameIsFallback === true) draft.nameIsFallback = true
+  if (member.nameIsFallback === true && member.taskName === undefined) draft.nameIsFallback = true
   const createdAt = member.childCreatedAt ?? member.firstSeenAt
   if (createdAt !== undefined) draft.createdAt = createdAt
   if (member.error !== undefined) draft.error = member.error
@@ -1087,6 +1100,7 @@ async function deriveTimeline(ctx: Context, sessionId: string, generatedAt: numb
     if (draft.createdAt !== undefined) lane.createdAt = draft.createdAt
     if (draft.model !== undefined) lane.model = draft.model
     if (draft.error !== undefined) lane.error = draft.error
+    if (draft.shortName !== undefined) lane.shortName = draft.shortName
     lanes.push(lane)
   }
   const laneIds = new Set(lanes.map((lane) => lane.id))

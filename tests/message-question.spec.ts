@@ -241,7 +241,8 @@ describe('the question detail has ONE source', () => {
   it('an ordinary message is untouched: no question state is applied without one', () => {
     // `question` is undefined for every non-question kind, and the status/classes are read
     // through `marker.kind === 'question'` guards, so nothing changes for other markers.
-    expect(GANTT).toMatch(/const question = marker\.question\n\s+const questionStatus = question\?\.status \?\? 'answered'/)
+    // The regex accepts both LF and CRLF: this source file is checked out CRLF on Windows.
+    expect(GANTT).toMatch(/const question = marker\.question\r?\n\s+const questionStatus = question\?\.status \?\? 'answered'/)
     expect(GANTT).toContain('if (isQuestion) {')
     expect(GANTT).toContain("const isQuestion = marker.kind === 'question'")
   })

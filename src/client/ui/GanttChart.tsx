@@ -1029,6 +1029,11 @@ function LaneHead({
   const status = lane.status ?? 'idle'
   const activity = laneActivity(lane)
   const working = activity.working
+  // The pill prints the task title (lane.name). The short agent name is kept in
+  // the hover text rather than the pill, so the chart stays readable while the
+  // identity (e.g. `domain-config`) is still one hover away.
+  const hoverName =
+    lane.shortName !== undefined && lane.shortName !== lane.name ? `${lane.name} · ${lane.shortName}` : lane.name
   /**
    * The tooltip carries the FULL sentence the head column is too narrow to print
    * (`正在运行命令：pnpm vitest run`), because the user's reference row reads
@@ -1050,7 +1055,7 @@ function LaneHead({
     ? `${uiLabel('laneAria', { name: lane.name, status: statusText(status), tasks: drawnTasks, spans })}, ${t('openSession')}`
     : uiLabel('laneAria', { name: lane.name, status: statusText(status), tasks: drawnTasks, spans })
   const detail = [
-    lane.name,
+    hoverName,
     roleText(lane.role),
     statusText(status),
     lane.model ?? '',
@@ -1089,7 +1094,7 @@ function LaneHead({
             already resolved by `lanePaint` into `var(...)` or a `color-mix(...)`. */}
         <span
           className="dtg-head-name"
-          title={lane.name}
+          title={hoverName}
           // BOTH the fill and the ink come from the payload. The ink must, because the
           // theme's "text on a saturated fill" ALIAS flips with the skin (white in the
           // light one, `#353638` in the dark one) and on a blue fill that is 2.34:1. The

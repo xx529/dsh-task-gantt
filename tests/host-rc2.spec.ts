@@ -11,8 +11,9 @@
  *   that subagent name/path (not the old `team/member` name).
  *
  * These tests pin the plugin's adaptation: no fake `listMembers` failure note,
- * the catalog `name` becomes the lane name and a name alias, and a task is
- * assigned by `ownerId` even when `ownerName` is a name the journal never saw.
+ * the catalog `name` stays the identity/owner alias while the catalog `label`
+ * becomes the lane's display name, and a task is assigned by `ownerId` even
+ * when `ownerName` is a name the journal never saw.
  */
 import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
@@ -100,9 +101,10 @@ function rc2Context(options: { withListMembers?: boolean; ownerName?: string; te
 }
 
 describe('rc.2 roster: subagent/catalog v3 is the source of truth', () => {
-  it('uses the sibling `name` as the lane name and keeps it as an owner alias', () => {
+  it('keeps the sibling `name` as an owner alias and carries the label as the display task name', () => {
     const team = foldTeamEvents(rc2RootEvents(), ROOT)
     expect(team.memberById.get(MEMBER)?.name).toBe('researcher')
+    expect(team.memberById.get(MEMBER)?.taskName).toBe('Audit the plugin against the new host')
     expect(team.memberIdByName.get('researcher')).toBe(MEMBER)
   })
 
@@ -132,7 +134,9 @@ describe('rc.2 board: ownerId is the lane key', () => {
   it('assigns a task by ownerId when ownerName is a name the journal never carried', async () => {
     const value = await buildTimeline(rc2Context({ ownerName: 'researcher/child' }), ROOT)
     assertTimeline(value)
-    expect(value.lanes.map((lane) => lane.name)).toContain('researcher')
+    expect(value.lanes.map((lane) => lane.name)).toContain('Audit the plugin against the new host')
+    const memberLane = value.lanes.find((lane) => lane.id === MEMBER)
+    expect(memberLane?.shortName, 'the short agent name stays available for hover text').toBe('researcher')
     const task = value.tasks.find((candidate) => candidate.id === 'task-1')
     expect(task?.laneId).toBe(MEMBER)
   })
@@ -149,12 +153,14 @@ describe('rc.2 board: ownerId is the lane key', () => {
     assertTimeline(value)
     expect(value.failure, 'a disabled Team selection is a state, not a board failure').toBeUndefined()
     expect(value.notes.join('\n')).not.toMatch(/listTasks failed/)
-    expect(value.lanes.map((lane) => lane.name)).toContain('researcher')
+    expect(value.lanes.map((lane) => lane.name)).toContain('Audit the plugin against the new host')
   })
 
   it('still uses listMembers when the older host provides it', async () => {
     const value = await buildTimeline(rc2Context({ withListMembers: true }), ROOT)
     assertTimeline(value)
-    expect(value.lanes.map((lane) => lane.name)).toContain('researcher')
+    expect(value.lanes.map((lane) => lane.name)).toContain('Audit the plugin against the new host')
+    const memberLane = value.lanes.find((lane) => lane.id === MEMBER)
+    expect(memberLane?.shortName).toBe('researcher')
   })
 })

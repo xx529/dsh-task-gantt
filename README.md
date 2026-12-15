@@ -151,7 +151,7 @@ descriptions while the new-tab list holds 4 or fewer entries.
 
 | Element | Meaning |
 |---|---|
-| Lane header | one roster member: name, role, and a status dot |
+| Lane header | one roster member: task name (short agent name in the hover text), role, and a status dot |
 | Faint band | a whole turn (`turn/start` … settlement) |
 | Solid bar | one model step inside a turn (`step/start` … `step/end`) |
 | Open-ended bar | the span has not closed yet — it extends toward "now" |

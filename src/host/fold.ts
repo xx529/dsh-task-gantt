@@ -168,7 +168,19 @@ export interface FoldedTeamTask {
 /** One roster member as the durable `team/member` journal tells it. */
 export interface FoldedTeamMember {
   id: string
+  /**
+   * The identity name used by the board for ownership (`catalog.name` on rc.2,
+   * the `team/member` name elsewhere). Kept separate from {@link taskName}: the
+   * user wants the lane to read as the task, while ownership still arrives under
+   * this short name.
+   */
   name: string
+  /**
+   * The human task name the parent gave this child: `catalog.label` when present,
+   * else the dispatching `tool/call`'s `arguments.description`. Absent when the
+   * log recorded neither. Display-only — never used as an identity key.
+   */
+  taskName?: string
   /**
    * Latest durable phase.
    *
@@ -1597,6 +1609,13 @@ export function foldTeamEvents(events: readonly unknown[], sessionId: string): F
       // `team/member` row ever arrives (rc.2 creates teammates as subagents and
       // stops writing that event).
       const siblingName = asText(data.name)
+      // The human task name — what the lane should READ as. It is deliberately
+      // separate from `siblingName`: rc.2's short name is the identity the board
+      // publishes as `ownerName`, so it must stay in `name` / the owner index even
+      // when the lane displays the task title instead.
+      const label = asText(data.label)
+      const description = descriptionByChildId.get(childId)
+      const taskName = label ?? description
       // The member row may not have been journaled yet — remember it anyway.
       const existing = team.memberById.get(childId)
       if (existing !== undefined) {
@@ -1608,22 +1627,28 @@ export function foldTeamEvents(events: readonly unknown[], sessionId: string): F
             delete existing.nameIsFallback
           }
         }
+        if (taskName !== undefined) {
+          existing.taskName ??= taskName
+          // A display name now exists, so the "only the session id is known"
+          // upgrade must not overwrite it from the child's own title later.
+          delete existing.nameIsFallback
+        }
         continue
       }
       // THE NAME. `catalog.label` is the human task name the parent gave this child
       // ("Map codebase concerns"), and on the real logs it equals the dispatching
       // `tool/call`'s `arguments.description`. Using the child session id here is what
-      // made every sub-agent lane read `4b877229-…` in the panel. On rc.2 the
-      // short `name` is the better label and the one the board uses for ownership.
-      const label = asText(data.label)
-      const description = descriptionByChildId.get(childId)
-      const name = siblingName ?? label ?? description
+      // made every sub-agent lane read `4b877229-…` in the panel. On rc.2 the short
+      // `name` identifies the child for ownership, while the label is what the user
+      // wants to see on the lane; `taskName` carries the latter to the timeline.
+      const name = siblingName ?? taskName
       if (siblingName !== undefined && !team.memberIdByName.has(siblingName)) {
         team.memberIdByName.set(siblingName, childId)
       }
       const placeholder: FoldedTeamMember = {
         id: childId,
         name: name ?? childId,
+        ...(taskName === undefined ? {} : { taskName }),
         ...(name === undefined ? { nameIsFallback: true } : {}),
         // NO `phase`: a catalog row says the child session was CREATED, which is not
         // evidence of `provisioning`. Writing one here pinned the lane's status to

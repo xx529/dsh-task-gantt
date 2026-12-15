@@ -20,7 +20,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const root = dirname(fileURLToPath(import.meta.url)).replace(/\/scripts$/, '')
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const watch = process.argv.includes('--watch')
 
 /**
@@ -127,7 +127,8 @@ function writeTypes() {
  */
 function assertCssTemplateIsLiteral(file) {
   const absolute = resolve(root, file)
-  const source = readFileSync(absolute, 'utf8')
+  // Normalise CRLF so the guard works on a Windows checkout too.
+  const source = readFileSync(absolute, 'utf8').replace(/\r\n/g, '\n')
   const marker = 'export const BOARD_CSS = `'
   const start = source.indexOf(marker)
   if (start === -1) {

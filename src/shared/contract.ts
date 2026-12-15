@@ -28,7 +28,7 @@ export const API_VERSION = 1 as const
  * or behaviour changes, and a tester can read the version off the screen
  * instead of guessing from a screenshot.
  */
-export const BUILD_LABEL = 'v0.3.6' as const
+export const BUILD_LABEL = 'v0.3.7' as const
 
 /** The sidebar tab type id registered through `ctx.betterSidebar.registerTab`. */
 export const TAB_TYPE_ID = 'dsh-task-gantt:board' as const
@@ -503,7 +503,19 @@ export interface LaneLiveActivity {
 export interface TimelineLane {
   /** The member's session id, or `'lead'` for the Lead row, or `'unassigned'`. */
   id: string
+  /**
+   * The lane head's display name. For a sub-agent this is the human task title
+   * the parent gave it (`subagent/catalog` `label`, else the dispatch
+   * `description`) whenever the log carries one; it falls back to the short
+   * agent name, then the session id. Identity is always {@link id}.
+   */
   name: string
+  /**
+   * The short agent name (`subagent/catalog` v3 `name`, e.g. `domain-config`)
+   * when {@link name} is a longer task title. Display-only for hover text; the
+   * board's `ownerName` matching continues to use the host-side name index.
+   */
+  shortName?: string
   role: 'lead' | 'teammate' | 'unknown'
   /** Durable phase from the projection (absent for `unassigned`). */
   phase?: MemberPhase

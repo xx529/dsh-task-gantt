@@ -28,7 +28,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const root = dirname(fileURLToPath(import.meta.url)).replace(/\/scripts$/, '')
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const PACKAGE = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
 const PACKAGE_NAME = PACKAGE.name
 

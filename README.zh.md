@@ -128,7 +128,7 @@ cd ~/.dsh && dsh plugin --profile web remove dsh-task-gantt
 
 | 元素 | 含义 |
 |---|---|
-| 泳道头 | 一位名单成员：名字、角色、状态点 |
+| 泳道头 | 一位名单成员：任务名（短 agent 名在悬停提示里）、角色、状态点 |
 | 浅色带 | 一整个 turn（`turn/start` … 结算） |
 | 深色条 | turn 内的一个 model step（`step/start` … `step/end`） |
 | 开口条 | 该区间尚未闭合，右端延伸到「现在」 |

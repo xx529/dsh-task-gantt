@@ -365,6 +365,27 @@ describe('the lane head rows: top / counts / activity', () => {
     }
   })
 
+  it('shows the task title on the pill and keeps the short agent name in hover text', () => {
+    const fixture = headFixture()
+    const lane = {
+      ...(fixture.lanes[0] as TimelineLane),
+      name: '采集域名与考勤导入文案',
+      shortName: 'domain-config',
+    }
+    const withTaskName = {
+      ...fixture,
+      lanes: [lane, ...fixture.lanes.slice(1)],
+    }
+    const headTree = treeOf(
+      GanttChart({ data: withTaskName, visible: true, now: NOW, selectedTaskId: null, onSelectTask: () => undefined }),
+    )
+    const headRow = headTree.find((element) => classesOf(element).split(' ').includes('dtg-head-row')) as StubElement
+    const pill = byClass(treeOf(headRow.props.children), 'dtg-head-name')[0] as StubElement
+    expect(pill.props.children).toBe(lane.name)
+    expect(String(pill.props.title)).toBe(`${lane.name} · ${lane.shortName}`)
+    expect(String(headRow.props.title)).toContain(lane.shortName)
+  })
+
   it('calibration: headProblems REJECTS every broken shape and ACCEPTS both honest ones', () => {
     // Deliberately NOT achieved by editing GanttChart.tsx (`src/**` is frozen for 0.2.30);
     // these predicates are the very ones the assertions above run on the real tree.
