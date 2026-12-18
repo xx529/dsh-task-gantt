@@ -54,6 +54,12 @@ import { BUILD_LABEL, MESSAGE_PREVIEW_MAX } from '../../shared/contract.ts'
 import { fetchTimeline, type RouteBase } from '../api.ts'
 import { t } from '../i18n.ts'
 import { GanttChart } from './GanttChart.tsx'
+import {
+  loadGapPreferences,
+  normalizeGapPreferences,
+  saveGapPreferences,
+  type GapPreferences,
+} from './gap-fold.ts'
 import { uiLabel } from './labels.ts'
 import { historyActionText, taskStatusText } from './status.ts'
 import { taskRunTimes } from './task-times.ts'
@@ -434,11 +440,14 @@ function TopBar({
   workingOnly,
   filterOpen,
   filterButtonRef,
+  gapMenuOpen,
+  gapMenuButtonRef,
   onToggleFollow,
   onChangeSpan,
   onToggleFilter,
   onRefresh,
   onJumpToNow,
+  onToggleGapMenu,
 }: {
   timeline: TimelineResponse | null
   now: number
@@ -449,11 +458,14 @@ function TopBar({
   workingOnly: boolean
   filterOpen: boolean
   filterButtonRef: RefObject<HTMLButtonElement>
+  gapMenuOpen: boolean
+  gapMenuButtonRef: RefObject<HTMLButtonElement>
   onToggleFollow: () => void
   onChangeSpan: (value: string) => void
   onToggleFilter: () => void
   onRefresh: () => void
   onJumpToNow: () => void
+  onToggleGapMenu: () => void
 }): ReactNode {
   const live = timeline !== null && timeline.live !== false
   const source = timeline?.source ?? 'log'
@@ -496,6 +508,30 @@ function TopBar({
           <span className="dtg-topbar-now-label">{uiLabel('endedLabel')}</span>
           <span className="dtg-topbar-now-time">{formatClock(endedAt, tzOffsetMinutes, { seconds: false })}</span>
         </span>
+      )}
+
+      {timeline === null ? null : (
+        <button
+          type="button"
+          ref={gapMenuButtonRef}
+          className="dtg-gapbtn"
+          aria-haspopup="dialog"
+          aria-expanded={gapMenuOpen}
+          aria-label={uiLabel('gapRecordsHint')}
+          title={uiLabel('gapRecordsHint')}
+          onClick={onToggleGapMenu}
+        >
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path
+              d="M2 1v3.1l4 1.9-4 1.9V11M10 1v3.1L6 6l4 1.9V11"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>{uiLabel('gapMenuTitle')}</span>
+        </button>
       )}
 
       <span className="dtg-topbar-spacer" />
@@ -1112,6 +1148,23 @@ export function BoardView({ sessionId, visible, routeBase, navigate }: BoardView
    */
   const [rawText, setRawText] = useState(false)
   const filterButtonRef = useRef<HTMLButtonElement>(null)
+  /**
+   * Blank-gap preferences are USER preferences, not session data: loaded once from
+   * localStorage (falling back to rule 'all' + scheme A) and persisted on every change.
+   * The gap popover itself is anchored to the toolbar button in this component but
+   * drawn by GanttChart, which owns the gap plan (window/filter aware).
+   */
+  const [gapPreferences, setGapPreferences] = useState<GapPreferences>(() => loadGapPreferences())
+  const [gapMenuOpen, setGapMenuOpen] = useState(false)
+  const gapMenuButtonRef = useRef<HTMLButtonElement>(null)
+  const updateGapPreferences = useCallback((next: GapPreferences): void => {
+    const normalized = normalizeGapPreferences(next)
+    setGapPreferences(normalized)
+    // A failed write (blocked/private storage) must not discard the in-session choice.
+    saveGapPreferences(normalized)
+  }, [])
+  const closeGapMenu = useCallback(() => setGapMenuOpen(false), [])
+  const toggleGapMenu = useCallback(() => setGapMenuOpen((open) => !open), [])
 
   /**
    * THE one filtering point. Everything downstream — the lane-head column, the lane
@@ -1364,11 +1417,14 @@ export function BoardView({ sessionId, visible, routeBase, navigate }: BoardView
           workingOnly={workingOnly}
           filterOpen={false}
           filterButtonRef={filterButtonRef}
+          gapMenuOpen={false}
+          gapMenuButtonRef={gapMenuButtonRef}
           onToggleFollow={() => setFollow((value) => !value)}
           onChangeSpan={() => undefined}
           onToggleFilter={() => undefined}
           onRefresh={retry}
           onJumpToNow={jumpToNow}
+          onToggleGapMenu={toggleGapMenu}
         />
         {failed ? <ErrorBar title={t('errorTitle')} detail={error} onRetry={retry} /> : null}
         <div className="dtg-state" role={failed ? 'alert' : 'status'}>
@@ -1474,11 +1530,14 @@ export function BoardView({ sessionId, visible, routeBase, navigate }: BoardView
         workingOnly={workingOnly}
         filterOpen={filterOpen}
         filterButtonRef={filterButtonRef}
+        gapMenuOpen={gapMenuOpen}
+        gapMenuButtonRef={gapMenuButtonRef}
         onToggleFollow={() => setFollow((value) => !value)}
         onChangeSpan={(raw) => setWindowSpanMs(raw === 'all' ? null : Number(raw))}
         onToggleFilter={() => setFilterOpen((open) => !open)}
         onRefresh={retry}
         onJumpToNow={jumpToNow}
+        onToggleGapMenu={toggleGapMenu}
       />
 
       {error === null ? null : <ErrorBar title={t('errorTitle')} detail={error} onRetry={retry} />}
@@ -1534,6 +1593,13 @@ export function BoardView({ sessionId, visible, routeBase, navigate }: BoardView
             follow={follow}
             recenterKey={recenterKey}
             onJumpToNow={jumpToNow}
+            gapPreferences={gapPreferences}
+            onChangeGapPreferences={updateGapPreferences}
+            gapMenuOpen={gapMenuOpen}
+            onCloseGapMenu={closeGapMenu}
+            gapMenuAnchor={gapMenuButtonRef}
+            gapSourceData={data}
+            onFollowChange={setFollow}
           />
           {drawerKind === null ? null : (
             <section

@@ -1334,6 +1334,396 @@ export const BOARD_CSS = `
 }
 /* A hidden tab keeps the last frame but stops animating. */
 .dtg-paused .dtg-step-open { animation: none; }
+
+/* --- blank-gap folding ------------------------------------------------- */
+
+/* The folded band is a BUTTON over the lane content: a blank is now an explicit,
+   clickable record instead of dead space. Its hatch is token-only and its dashed
+   side borders mark the real start/resume edges. */
+.dtg-gap-band {
+  position: absolute;
+  z-index: 5;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-left: 1px dashed var(--dsw-alias-border-l2);
+  border-right: 1px dashed var(--dsw-alias-border-l2);
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 55%, transparent);
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 6px,
+    var(--dsw-alias-border-l2) 6px 7px
+  );
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+  -webkit-app-region: no-drag;
+}
+.dtg-gap-band-b {
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 35%, transparent);
+}
+.dtg-gap-band:hover,
+.dtg-gap-band:focus-visible {
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-brand-primary);
+  outline: none;
+}
+.dtg-gap-band:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -2px;
+}
+.dtg-gap-label {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  max-height: calc(100% - 22px);
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  padding: 6px 3px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 9px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  box-shadow: var(--dsw-shadow-lv1);
+}
+.dtg-gap-band:hover .dtg-gap-label,
+.dtg-gap-band:focus-visible .dtg-gap-label {
+  color: var(--dsw-alias-label-primary);
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+/* Axis chip: A = break glyph + compact length, B = glyph only. */
+.dtg-gap-chip {
+  position: absolute;
+  top: 2px;
+  z-index: 4;
+  height: 20px;
+  margin: 0;
+  padding: 0 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  font-size: 9px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  appearance: none;
+  box-shadow: var(--dsw-shadow-lv1);
+  -webkit-app-region: no-drag;
+}
+.dtg-gap-chip svg { display: block; flex: 0 0 auto; }
+.dtg-gap-chip:hover,
+.dtg-gap-chip:focus-visible {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  outline: none;
+}
+.dtg-gap-chip:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+.dtg-gap-chip-b { padding: 0; }
+
+/* Expanded gap: real width, still recorded; the pill is the collapse control. */
+.dtg-gap-open-bg {
+  position: absolute;
+  pointer-events: none;
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 42%, transparent);
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 9px,
+    var(--dsw-alias-border-l1) 9px 10px
+  );
+  border-left: 1px dashed var(--dsw-alias-border-l2);
+  border-right: 1px dashed var(--dsw-alias-border-l2);
+}
+.dtg-gap-open-pill {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  margin: 0;
+  padding: 0 4px 0 7px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1;
+  box-shadow: var(--dsw-shadow-lv1);
+  cursor: pointer;
+  overflow: hidden;
+  appearance: none;
+  -webkit-app-region: no-drag;
+}
+.dtg-gap-open-pill:hover,
+.dtg-gap-open-pill:focus-visible {
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  outline: none;
+}
+.dtg-gap-open-pill:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+.dtg-gap-open-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dtg-gap-open-action {
+  flex: 0 0 auto;
+  padding: 2px 4px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 3px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1;
+}
+.dtg-gap-open-pill:hover .dtg-gap-open-action { border-color: var(--dsw-alias-brand-primary); }
+
+/* The NOW line must remain visible on top of a folded trailing band. */
+.dtg-now { z-index: 7; }
+
+/* Legend swatch for a folded gap. */
+.dtg-legend-gap {
+  display: inline-block;
+  width: 12px;
+  height: 9px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 2px;
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 55%, transparent);
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 2px,
+    var(--dsw-alias-border-l2) 2px 2.6px
+  );
+}
+
+/* --- gap detail popover (inside the shared .dtg-popover) ----------------- */
+.dtg-gap-peek-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.dtg-gap-peek-head .dtg-popover-title { flex: 1 1 auto; min-width: 0; }
+.dtg-gap-peek-state {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1.3;
+}
+.dtg-gap-peek-state-open { border-style: dashed; color: var(--dsw-alias-label-secondary); }
+.dtg-gap-peek-summary {
+  margin-bottom: 5px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-strong-12);
+  line-height: 1.4;
+}
+.dtg-gap-peek-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 8px;
+  margin-bottom: 5px;
+}
+.dtg-gap-peek-key { color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); white-space: nowrap; }
+.dtg-gap-peek-val {
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  font-family: var(--ds-font-family-code);
+  overflow-wrap: anywhere;
+}
+.dtg-gap-peek-hint {
+  padding-top: 5px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1.45;
+}
+
+/* --- shared record row --------------------------------------------------- */
+.dtg-gap-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 4px 5px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 7px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+}
+.dtg-gap-row-open { border-style: dashed; }
+.dtg-gap-swatch {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 24px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 3px;
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 55%, transparent);
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 3px,
+    var(--dsw-alias-border-l2) 3px 3.8px
+  );
+}
+.dtg-gap-row-copy { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.dtg-gap-row-title {
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxxs-strong-11);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dtg-gap-row-range {
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+  font-family: var(--ds-font-family-code);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dtg-gap-row-btn {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.dtg-gap-row-btn:hover { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-primary); }
+.dtg-gap-row-btn:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+.dtg-gap-row-open .dtg-gap-row-btn { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-primary); }
+
+/* --- scheme B fixed records strip --------------------------------------- */
+.dtg-gap-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
+}
+.dtg-gap-strip::-webkit-scrollbar { display: none; }
+.dtg-gap-strip-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.dtg-gap-strip-head > svg { color: var(--dsw-alias-label-tertiary); }
+.dtg-gap-strip-title { color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxxs-strong-11); }
+.dtg-gap-strip-total { color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); }
+.dtg-gap-strip-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dtg-gap-strip-list .dtg-gap-row { flex: 0 0 auto; max-width: 300px; }
+
+/* --- scheme A records + settings popover -------------------------------- */
+.dtg-gap-menu {
+  position: fixed;
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow: auto;
+  padding: 9px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-shadow-lv2);
+  font: var(--dsw-font-xxxs-11);
+  -webkit-app-region: no-drag;
+}
+.dtg-gap-menu-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.dtg-gap-menu-title { color: var(--dsw-alias-label-primary); font: var(--dsw-font-xxxs-strong-11); }
+.dtg-gap-menu-total { color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); }
+.dtg-gap-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px 8px;
+}
+.dtg-gap-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dtg-gap-field-label { color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); white-space: nowrap; }
+.dtg-gap-select {
+  width: 100%;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxxs-11);
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+.dtg-gap-select:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+.dtg-gap-menu-list { display: flex; flex-direction: column; gap: 4px; }
+.dtg-gap-menu-list .dtg-gap-row { width: 100%; }
+.dtg-gap-menu-note {
+  padding: 7px 8px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1.5;
+}
+.dtg-gap-menu-hint {
+  padding-top: 6px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1.5;
+}
+.dtg-gap-empty {
+  padding: 5px 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1.5;
+}
 `
 
 // Fail loudly at module load if that character ever creeps into the literal

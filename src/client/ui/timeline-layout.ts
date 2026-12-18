@@ -179,8 +179,26 @@
  * non-finite or <= 0 `tickCount` becomes 6; a non-finite `now` becomes 0. Empty
  * or malformed payloads (no lanes, no spans, no tasks) return empty arrays and
  * still produce ticks — `layoutTimeline` never throws.
+ *
+ * ============================ BLANK-GAP FOLDING =============================
+ * `options.gapFold` turns on the piecewise scale from `gap-fold.ts`: coverage is the
+ * union of all lanes' turn/step spans, message timestamps and task-history instants;
+ * internal/trailing blanks (never a leading blank) that meet the rule occupy a fixed
+ * width (A 48px / B 20px) instead of their real time. Every layer below — spans, tasks,
+ * messages, waits, claims, ticks, the NOW marker and the data edge — goes through the
+ * same monotone xOf(time). Omitted => `dataWidth = durationMs / msPerPx` and the old
+ * linear formulas exactly as before.
  */
 import { claimStart } from './task-times.ts'
+import {
+  buildGapTimeMap,
+  planGapFolds,
+  type GapFoldOptions,
+  type GapFoldPlan,
+  type GapFoldRule,
+  type GapScheme,
+  type GapTimeMap,
+} from './gap-fold.ts'
 import {
   MESSAGE_PREVIEW_MAX,
   type ActivitySpan,
@@ -631,6 +649,16 @@ export interface LayoutOptions {
    * what it was before this option existed: `contentWidth === dataWidth`.
    */
   follow?: boolean
+  /**
+   * Blank-gap folding. Omitted => no folds at all, so every pre-existing caller and
+   * test (which never passes this) keeps the exact linear x = (t - start) / msPerPx
+   * geometry. The board passes `{ rule, scheme, expandedIds, source }`.
+   *
+   * `source` is the coverage source (all board lanes) when it differs from the lanes
+   * being drawn (the lane filter can hide lanes, but hidden activity is still real
+   * activity); it defaults to `data`.
+   */
+  gapFold?: GapFoldOptions
 }
 
 export interface TimelineWindow {
@@ -714,6 +742,12 @@ export interface TaskCardRect {
    * bar; `(claimAt - at) / msPerPx` is its x offset inside the card.
    */
   claimAt: number | null
+  /**
+   * Claim instant's x offset inside the bar, already passed through the chart's
+   * piecewise time map. Optional so hand-built test rects can omit it; when absent
+   * the renderer falls back to the pure linear {@link claimOffsetPx}.
+   */
+  claimOffset?: number
   /** Index of the anchoring history event, -1 for a live card. */
   historyIndex: number
   /**
@@ -791,6 +825,27 @@ export interface Tick {
   visible: boolean
 }
 
+/** One eligible blank gap with its geometry in the folded chart. */
+export interface GapFoldRect {
+  id: string
+  start: number
+  end: number
+  durationMs: number
+  /** The gap ends at the window's right edge. */
+  trailing: boolean
+  /** True when that edge is the live NOW (its suffix reads "to now"). */
+  toNow: boolean
+  /** True while fixed-width (collapsed); false when expanded at real width. */
+  folded: boolean
+  /** Content-space left edge and rounded width. */
+  x: number
+  w: number
+  /** `x - scrollLeft`. */
+  viewX: number
+  /** Whether the band intersects the visible timeline width. */
+  visible: boolean
+}
+
 export interface TimelineLayout {
   window: TimelineWindow
   msPerPx: number
@@ -798,9 +853,12 @@ export interface TimelineLayout {
   scrollTop: number
   viewportWidth: number
   viewportHeight: number
-  /** `window.durationMs / msPerPx` (the data extent). */
+  /**
+   * Width of the DATA edge: active time at `msPerPx` plus the fixed width of every
+   * folded gap. With no folds this is exactly `window.durationMs / msPerPx`.
+   */
   dataWidth: number
-  /** Same as {@link dataWidth}: the canvas is exactly the window's width. */
+  /** Data edge plus the FOLLOW gutter; the canvas is this wide. */
   contentWidth: number
   /** `headerHeight + lanes.length * laneHeight`. */
   contentHeight: number
@@ -832,6 +890,12 @@ export interface TimelineLayout {
   truncatedTicks: boolean
   /** Ids of `data.tasks` that no lane claims (never drawn). */
   unplacedTaskIds: string[]
+  /**
+   * Every gap that satisfies the active rule (folded OR expanded), in time order.
+   * Empty when `gapFold` is omitted. Geometry comes from the same piecewise map as
+   * spans, tasks, messages and ticks.
+   */
+  gaps: GapFoldRect[]
 }
 
 /**
@@ -1028,6 +1092,22 @@ export function fitMsPerPx(durationMs: number, widthPx: number): number {
   const d = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 1
   const w = Number.isFinite(widthPx) && widthPx > 0 ? widthPx : 1
   return clampMsPerPx(d / w)
+}
+
+/**
+ * The auto-fit zoom when gaps are folded: only ACTIVE time is scaled, and every
+ * collapsed band keeps its fixed pixel width. (Expanded gaps are absent from
+ * `plan.folded`, so fitting the expanded view works by construction.)
+ * Without folds this is exactly `fitMsPerPx(durationMs, widthPx)`.
+ */
+export function fitMsPerPxWithGaps(
+  durationMs: number,
+  plan: Pick<GapFoldPlan, 'foldedMs' | 'foldedCount' | 'foldWidth'>,
+  widthPx: number,
+): number {
+  const activeMs = Math.max(1, durationMs - plan.foldedMs)
+  const activePx = Math.max(1, widthPx - plan.foldedCount * plan.foldWidth)
+  return fitMsPerPx(activeMs, activePx)
 }
 
 /** The smallest ladder step >= `targetMs` (the largest step when none is). */
@@ -1283,6 +1363,12 @@ export function decimateMarkers(
     laneId?: string
     /** Speaker id -> lane id, so direction can be resolved per lane. */
     laneIdOf?: (sessionId: string) => string | null
+    /**
+     * Optional piecewise content-px mapping. When supplied, bucket bounds and the
+     * per-direction spacing cursor use the same folded x as the renderer; when
+     * omitted the historical linear mapping is used.
+     */
+    timeToX?: (time: number) => number
   },
 ): { indices: number[]; droppedTotal: number; candidates: number } {
   const gapPx = input.gapPx > 0 ? input.gapPx : MESSAGE_MARKER_MIN_GAP_PX
@@ -1339,8 +1425,12 @@ export function decimateMarkers(
     if (input.laneId === undefined || input.laneIdOf === undefined) return 'any'
     return resolveMessageDirection(span, input.laneId, input.laneIdOf).direction
   }
-  const xOf = (span: MessageSpan): number =>
-    (num(span.time, input.windowStart) - input.windowStart) / msPerPx
+  const linearX = (time: number): number => (time - input.windowStart) / msPerPx
+  const timeToX = input.timeToX
+  const xOf = (span: MessageSpan): number => {
+    const time = num(span.time, input.windowStart)
+    return timeToX === undefined ? linearX(time) : timeToX(time)
+  }
   const bucketOf = (x: number): number =>
     spanPx > 0 ? clamp(Math.floor(x / bucketSizePx), 0, bucketCount - 1) : 0
   // The rank is read off the SPAN, while `kindOf` above returns the DIRECTION.
@@ -1905,6 +1995,19 @@ export function speakerLaneMapper(
     lanesById.has(speakerId) ? speakerId : bySessionId.get(speakerId) ?? null
 }
 
+/**
+ * The folded-axis extras a tick generator needs. Without `gapScale` the old linear
+ * arithmetic is used byte-for-byte; with it every tick goes through the same xOf as
+ * the lanes, ticks inside (and immediately around) a folded band are skipped, and the
+ * axis ends in future time measured from the DATA edge rather than the window start.
+ */
+export interface TickGapScale {
+  xOf: (time: number) => number
+  dataWidth: number
+  /** Collapsed band rectangles `{x, w}`; ticks near them would collide with the chip. */
+  folds: readonly { x: number; w: number }[]
+}
+
 /** See the TICKS table in the module doc. */
 export function buildTicks(input: {  window: TimelineWindow
   msPerPx: number
@@ -1917,9 +2020,13 @@ export function buildTicks(input: {  window: TimelineWindow
    * the caller passes the wider canvas so the gutter carries real clock ticks.
    */
   axisExtentPx?: number
+  /** Optional folded time scale (see {@link TickGapScale}). */
+  gapScale?: TickGapScale
 }): { ticks: Tick[]; stepMs: number; truncated: boolean } {
   const { window: win, msPerPx, viewportWidth, scrollLeft, tzOffsetMinutes } = input
-  const dataWidth = win.durationMs / Math.max(1e-9, msPerPx)
+  const gapScale = input.gapScale
+  const linearWidth = win.durationMs / Math.max(1e-9, msPerPx)
+  const dataWidth = gapScale === undefined ? linearWidth : gapScale.dataWidth
   const axisExtentPx = num(input.axisExtentPx, dataWidth)
   const tickCount = Math.max(1, Math.floor(positive(input.tickCount, DEFAULT_TICK_COUNT)))
   const targetStep = (msPerPx * Math.max(1, viewportWidth)) / tickCount
@@ -1938,27 +2045,36 @@ export function buildTicks(input: {  window: TimelineWindow
    * there yet. `now` is not moved: `win.end` still IS `now`, which is why the tick
    * generator is given a separate extent instead of a modified window.
    */
-  const axisEndTime = axisExtentPx > dataWidth ? win.start + axisExtentPx * msPerPx : win.end
+  const axisEndTime =
+    axisExtentPx > dataWidth
+      ? gapScale === undefined
+        ? win.start + axisExtentPx * msPerPx
+        : win.end + (axisExtentPx - dataWidth) * msPerPx
+      : win.end
   const ticks: Tick[] = []
   let truncated = false
   let time = first
+  const nearFold = (x: number): boolean =>
+    gapScale !== undefined && gapScale.folds.some((fold) => x > fold.x - 14 && x < fold.x + fold.w + 14)
   while (time <= axisEndTime) {
     if (ticks.length >= MAX_TICKS) {
       truncated = true
       break
     }
-    const x = (time - win.start) / msPerPx
+    const x = gapScale === undefined ? (time - win.start) / msPerPx : gapScale.xOf(time)
     const viewX = x - scrollLeft
-    ticks.push({
-      time,
-      x,
-      viewX,
-      stepMs,
-      labelKind,
-      label: formatTickLabel(time, labelKind, tzOffsetMinutes),
-      major: labelKind === 'date' ? true : (time - align) % HOUR_MS === 0,
-      visible: viewX >= -1 && viewX <= viewportWidth + 1,
-    })
+    if (!nearFold(x)) {
+      ticks.push({
+        time,
+        x,
+        viewX,
+        stepMs,
+        labelKind,
+        label: formatTickLabel(time, labelKind, tzOffsetMinutes),
+        major: labelKind === 'date' ? true : (time - align) % HOUR_MS === 0,
+        visible: viewX >= -1 && viewX <= viewportWidth + 1,
+      })
+    }
     time += stepMs
   }
   /**
@@ -1978,7 +2094,7 @@ export function buildTicks(input: {  window: TimelineWindow
   // be clutter. This is a floor on legibility, not a second labelling scheme.
   const gutterHasTick = ticks.some((tick) => tick.x >= dataWidth - 0.5)
   if (gutterPx > 0.5 && !gutterHasTick) {
-    const boundaryTime = win.start + dataWidth * msPerPx
+    const boundaryTime = gapScale === undefined ? win.start + dataWidth * msPerPx : win.end
     const boundaryX = dataWidth
     const alreadyThere = ticks.some((tick) => Math.abs(tick.x - boundaryX) < 0.5)
     if (!alreadyThere && ticks.length < MAX_TICKS) {
@@ -2022,7 +2138,27 @@ export function layoutTimeline(
       : -new Date(now).getTimezoneOffset()
 
   const win = computeWindow(data, now, options.windowSpanMs, options.anchorStartMs)
-  const dataWidth = win.durationMs / msPerPx
+  /**
+   * Blank-gap plan and the ONE piecewise mapping every layer uses. With gapFold
+   * omitted this is exactly the old linear map; nothing below changes behaviour for
+   * callers that do not ask for folding.
+   */
+  const gapPlan = options.gapFold === undefined
+    ? null
+    : planGapFolds(options.gapFold.source ?? data, win, {
+        rule: options.gapFold.rule,
+        scheme: options.gapFold.scheme,
+        expandedIds: options.gapFold.expandedIds,
+        now,
+        live: win.live,
+      })
+  const gapTimeMap: GapTimeMap | null = gapPlan === null ? null : buildGapTimeMap(gapPlan, win, msPerPx)
+  const dataWidth = gapTimeMap === null ? win.durationMs / msPerPx : gapTimeMap.dataWidth
+  const linearX = (time: number): number => (clamp(time, win.start, win.end) - win.start) / msPerPx
+  /** Clamped time -> content x; the single coordinate function for all layers. */
+  const xAt = (time: number): number => gapTimeMap === null ? linearX(time) : gapTimeMap.xOf(clamp(time, win.start, win.end))
+  /** Unclamped time -> content x; ticks and future gutter time need this form. */
+  const xAtRaw = (time: number): number => gapTimeMap === null ? (time - win.start) / msPerPx : gapTimeMap.xOf(time)
   /**
    * In FOLLOW mode the canvas is wider than the data: the extra strip sits entirely to
    * the RIGHT of `now` (== `dataWidth`), which is what lets follow scroll to the end
@@ -2082,7 +2218,7 @@ export function layoutTimeline(
     for (let s = 0; s < list.length; s += 1) {
       const span = list[s]
       if (span === undefined) continue
-      const rect = spanRect(lane.id, index, laneY, span, win, msPerPx, now, scrollLeft, width)
+      const rect = spanRect(lane.id, index, laneY, span, win, xAt, now, scrollLeft, width)
       if (!cull || rect.visible) spans.push(rect)
     }
   }
@@ -2098,7 +2234,8 @@ export function layoutTimeline(
       laneIndex,
       laneY,
       win,
-      msPerPx,
+      xAt,
+      dataWidth,
       scrollLeft,
       width,
     )
@@ -2120,6 +2257,15 @@ export function layoutTimeline(
     pushTask(task, laneIndex)
   }
 
+  const gapScale = gapTimeMap === null
+    ? undefined
+    : {
+        xOf: xAtRaw,
+        dataWidth,
+        folds: gapTimeMap.segments
+          .filter((segment) => segment.folded)
+          .map((segment) => ({ x: segment.x, w: segment.width })),
+      }
   const { ticks, truncated } = buildTicks({
     window: win,
     msPerPx,
@@ -2133,6 +2279,7 @@ export function layoutTimeline(
     axisExtentPx: contentWidth,
     tickCount: num(options.tickCount, DEFAULT_TICK_COUNT),
     tzOffsetMinutes,
+    ...(gapScale === undefined ? {} : { gapScale }),
   })
 
   /* --------------------------------------------------- message markers */
@@ -2206,6 +2353,7 @@ export function layoutTimeline(
       maxPerLane,
       laneId: lane.id,
       laneIdOf: speakerToLane,
+      timeToX: xAtRaw,
     })
     // `kept.indices` is ascending already, and every candidate between two kept
     // indices was dropped — counted onto the marker that follows it, so the UI
@@ -2220,7 +2368,7 @@ export function layoutTimeline(
       const time = num(message.time, win.start)
       // In range by construction, so this clamp can no longer drag a marker onto the
       // window's edge; it is kept so a hostile payload cannot yield NaN.
-      const x = (clamp(time, win.start, win.end) - win.start) / msPerPx
+      const x = xAt(time)
       const viewX = x - scrollLeft
       const rect: MessageMarkerRect = {
         laneId: lane.id,
@@ -2264,7 +2412,7 @@ export function layoutTimeline(
       : 'datum'
   const endTime = win.live ? now : win.end
   const endMarkerTime = clamp(endTime, win.start, win.end)
-  const endMarkerX = (endMarkerTime - win.start) / msPerPx
+  const endMarkerX = xAt(endMarkerTime)
   const endMarkerViewX = endMarkerX - scrollLeft
   const endMarker: EndMarker = {
     time: endMarkerTime,
@@ -2273,6 +2421,27 @@ export function layoutTimeline(
     viewX: endMarkerViewX,
     visible: endMarkerViewX >= 0 && endMarkerViewX <= width,
   }
+
+  const gaps: GapFoldRect[] = gapPlan === null
+    ? []
+    : gapPlan.records.map((gap) => {
+        const x = xAt(gap.start)
+        const w = gap.folded ? gapPlan.foldWidth : Math.max(0, xAt(gap.end) - x)
+        const viewX = x - scrollLeft
+        return {
+          id: gap.id,
+          start: gap.start,
+          end: gap.end,
+          durationMs: gap.durationMs,
+          trailing: gap.trailing,
+          toNow: gap.toNow,
+          folded: gap.folded,
+          x,
+          w,
+          viewX,
+          visible: rectVisible(viewX, w, width),
+        }
+      })
 
   return {
     window: win,
@@ -2300,6 +2469,7 @@ export function layoutTimeline(
     tzOffsetMinutes,
     truncatedTicks: truncated,
     unplacedTaskIds,
+    gaps,
   }
 }
 
@@ -2326,7 +2496,7 @@ function spanRect(
   laneY: number,
   span: ActivitySpan,
   win: TimelineWindow,
-  msPerPx: number,
+  xAt: (time: number) => number,
   now: number,
   scrollLeft: number,
   viewportWidth: number,
@@ -2338,8 +2508,8 @@ function spanRect(
     : Math.max(startRaw, num(span.end, startRaw))
   const x0 = clamp(startRaw, win.start, win.end)
   const x1 = clamp(endRaw, win.start, win.end)
-  const x = (x0 - win.start) / msPerPx
-  const w = Math.max(MIN_SPAN_PX, (x1 - x0) / msPerPx)
+  const x = xAt(x0)
+  const w = Math.max(MIN_SPAN_PX, xAt(x1) - x)
   const viewX = x - scrollLeft
   const isTurn = span.kind === 'turn'
   // A span that lies wholly outside the selected range is not drawn at all: clamping
@@ -2369,7 +2539,8 @@ function taskCardRect(
   laneIndex: number,
   laneY: number,
   win: TimelineWindow,
-  msPerPx: number,
+  xAt: (time: number) => number,
+  dataWidth: number,
   scrollLeft: number,
   viewportWidth: number,
 ): TaskCardRect {
@@ -2423,7 +2594,7 @@ function taskCardRect(
     }
     const x0 = clamp(from, win.start, win.end)
     const x1 = clamp(to, win.start, win.end)
-    x = (x0 - win.start) / msPerPx
+    x = xAt(x0)
     // THE BAR LENGTH IS THE DURATION — exactly, with no readability floor.
     //
     // The floor is now a single device pixel (`TASK_BAR_MIN_WIDTH`), so at a
@@ -2431,14 +2602,14 @@ function taskCardRect(
     // wider. It previously reused `MIN_SPAN_PX` (2px), which meant a 1ms task
     // and a 1.9s task both drew 2px: the reader was told they were equal, and
     // the user reported it as "任务框的长度给了最少值…会有错觉" (issue 3).
-    w = Math.max(TASK_BAR_MIN_WIDTH, (x1 - x0) / msPerPx)
+    w = Math.max(TASK_BAR_MIN_WIDTH, xAt(x1) - x)
   } else {
     // No dated history: the duration is UNKNOWN, so no duration box is drawn — only a
     // hairline mark pinned to `now`, which is the last moment this task is known to
     // exist. Drawing a long box here would be inventing a START, which is the one thing
     // this panel may never do (the stretching above is allowed to invent an END,
     // because "still open" is exactly the claim being made).
-    x = Math.max(0, win.durationMs / msPerPx - TASK_MARKER_WIDTH)
+    x = Math.max(0, dataWidth - TASK_MARKER_WIDTH)
     w = TASK_MARKER_WIDTH
   }
   const viewX = x - scrollLeft
@@ -2472,6 +2643,8 @@ function taskCardRect(
    * and the description stay reachable even when `labelW` is 0.
    */
   const labelPlacement = taskLabelPlacement(anchor, w)
+  const claimStart = claimAt === null ? null : clamp(claimAt, from, to)
+  const claimOffset = claimStart === null ? Math.max(0, xAt(clamp(to, win.start, win.end)) - x) : xAt(clamp(claimStart, win.start, win.end)) - x
   const labelX = x
   const labelW = labelPlacement === 'none' ? 0 : w
   return {
@@ -2482,6 +2655,7 @@ function taskCardRect(
     at: from,
     durationMs: to - from,
     claimAt,
+    claimOffset: Math.max(0, claimOffset),
     historyIndex,
     x,
     y: laneY + TASK_CARD_TOP,

@@ -55,6 +55,31 @@ export const SHELL_CSS = `
    control can be squeezed into a second line. */
 .dtg-topbar-spacer { flex: 1 1 auto; min-width: 0; }
 
+/* Blank-gap records trigger. Text + break glyph (not icon-only) because the record
+   popover is the approved scheme-A entry point; it sits before the spacer so the
+   range/follow/filter/refresh controls keep their edge. */
+.dtg-gapbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxxs-11);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.dtg-gapbtn:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.dtg-gapbtn:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
+.dtg-gapbtn[aria-expanded='true'] { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-brand-primary); }
+.dtg-gapbtn svg { display: block; flex: 0 0 auto; }
+
 .dtg-topbar-source {
   display: inline-flex;
   align-items: center;

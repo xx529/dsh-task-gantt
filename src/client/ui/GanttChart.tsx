@@ -32,6 +32,7 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import type {
   LaneColorTokens,
@@ -45,7 +46,19 @@ import type {
   TimelineLane,
   TimelineTask,
 } from '../../shared/contract.ts'
-import { format, t } from '../i18n.ts'
+import { currentLocale, format, t } from '../i18n.ts'
+import {
+  DEFAULT_GAP_PREFERENCES,
+  buildGapTimeMap,
+  formatGapCompact,
+  formatGapDuration,
+  normalizeGapPreferences,
+  planGapFolds,
+  type GapFoldPlan,
+  type GapFoldRecord,
+  type GapPreferences,
+  type GapScheme,
+} from './gap-fold.ts'
 import { activityTooltip, laneActivity } from './lane-activity.ts'
 import { overlaySpace } from './overlay-position.ts'
 import type { OverlayBounds } from './overlay-position.ts'
@@ -68,7 +81,7 @@ import {
   computeWindow,
   dataExtent,
   effectiveWindowStart,
-  fitMsPerPx,
+  fitMsPerPxWithGaps,
   formatDuration,
   formatClock,
   formatDateTime,
@@ -81,6 +94,7 @@ import {
   speakerLaneMapper,
   taskDurationLine,
   layoutTimeline,
+  type GapFoldRect,
   type LaneBox,
   type MessageDirection,
   type MessageMarkerRect,
@@ -211,6 +225,20 @@ export interface GanttChartProps {
   recenterKey?: number
   /** Clicking the axis's "现在" capsule (the shell owns `follow`, so it decides). */
   onJumpToNow?: () => void
+  /** Persisted blank-gap preferences; omitted => rule 'all' + scheme A. */
+  gapPreferences?: GapPreferences
+  /** Writes one preference change back to the shell (which persists it). */
+  onChangeGapPreferences?: (preferences: GapPreferences) => void
+  /** Whether the toolbar's "空白记录" popover is open (owned by the shell). */
+  gapMenuOpen?: boolean
+  /** Close the gap popover (Escape / outside click / toggle). */
+  onCloseGapMenu?: () => void
+  /** The toolbar button the gap popover is anchored to. */
+  gapMenuAnchor?: RefObject<HTMLElement | null> | null
+  /** Coverage source for gaps when lane filtering hides lanes (defaults to `data`). */
+  gapSourceData?: TimelineResponse
+  /** Lets expanding a gap pause follow mode so the expanded span stays in view. */
+  onFollowChange?: (follow: boolean) => void
 }
 
 /**
@@ -298,6 +326,282 @@ export function laneColor(lane: TimelineResponse['lanes'][number], index: number
   return pick(1 + ((position - 1) % (LANE_COLOR_FALLBACKS.length - 1)))
 }
 
+/** Break glyph shared by the toolbar button, axis chips and records. */
+function GapBreakIcon(): ReactNode {
+  return (
+    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path
+        d="M2 1v3.1l4 1.9-4 1.9V11M10 1v3.1L6 6l4 1.9V11"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+type GapView = GapFoldRecord | GapFoldRect
+
+/** Approved wording: "此处约 3 天 4 小时无运行 · 至现在" / "≈ 3 days 4 hours with no activity · up to now". */
+function gapSummaryText(gap: GapView): string {
+  const suffix = gap.trailing ? (gap.toNow ? uiLabel('gapSuffixNow') : uiLabel('gapSuffixEnd')) : ''
+  if (gap.durationMs < 60_000) return uiLabel('gapCopyUnderMinute', { suffix })
+  const duration = formatGapDuration(gap.durationMs, currentLocale())
+  return uiLabel('gapCopy', { duration, suffix })
+}
+
+/** Exact start/end shown in the record card and the gap detail popover. */
+function gapRangeText(gap: GapView, tzOffsetMinutes: number): string {
+  const start = formatDateTime(gap.start, tzOffsetMinutes)
+  if (!gap.trailing) return `${start} → ${formatDateTime(gap.end, tzOffsetMinutes)}`
+  const endWord = gap.toNow ? uiLabel('gapNow') : uiLabel('gapEnd')
+  return `${start} → ${endWord} ${formatDateTime(gap.end, tzOffsetMinutes)}`
+}
+
+/** One row in the records popover / strip, with its expand-collapse button. */
+function GapRecordRow({
+  gap,
+  onToggleGap,
+  tzOffsetMinutes,
+}: {
+  gap: GapFoldRecord
+  onToggleGap: (gapId: string) => void
+  tzOffsetMinutes: number
+}): ReactNode {
+  const folded = gap.folded
+  const summary = gapSummaryText(gap)
+  const range = gapRangeText(gap, tzOffsetMinutes)
+  const aria = uiLabel(folded ? 'gapAriaFold' : 'gapAriaOpen', { summary, range })
+  return (
+    <div className={folded ? 'dtg-gap-row' : 'dtg-gap-row dtg-gap-row-open'} data-gap-id={gap.id}>
+      <span className="dtg-gap-swatch" aria-hidden="true" />
+      <span className="dtg-gap-row-copy">
+        <span className="dtg-gap-row-title">{summary}</span>
+        <span className="dtg-gap-row-range">{range}</span>
+      </span>
+      <button
+        type="button"
+        className="dtg-gap-row-btn"
+        aria-expanded={!folded}
+        aria-label={aria}
+        title={aria}
+        onClick={() => onToggleGap(gap.id)}
+      >
+        {folded ? uiLabel('gapExpand') : uiLabel('gapCollapse')}
+      </button>
+    </div>
+  )
+}
+
+/** Scheme B's fixed records strip under the shell toolbar. */
+function GapRecordStrip({
+  gaps,
+  onToggleGap,
+  tzOffsetMinutes,
+}: {
+  gaps: readonly GapFoldRecord[]
+  onToggleGap: (gapId: string) => void
+  tzOffsetMinutes: number
+}): ReactNode {
+  const totalMs = gaps.reduce((sum, gap) => sum + gap.durationMs, 0)
+  const total = formatGapDuration(totalMs, currentLocale())
+  return (
+    <div className="dtg-gap-strip" role="region" aria-label={uiLabel('gapMenuTitle')}>
+      <div className="dtg-gap-strip-head">
+        <GapBreakIcon />
+        <span className="dtg-gap-strip-title">{uiLabel('gapMenuTitle')}</span>
+        <span className="dtg-gap-strip-total">{uiLabel('gapTotal', { count: gaps.length, duration: total })}</span>
+      </div>
+      <div className="dtg-gap-strip-list">
+        {gaps.map((gap) => (
+          <GapRecordRow key={gap.id} gap={gap} onToggleGap={onToggleGap} tzOffsetMinutes={tzOffsetMinutes} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** Hover/focus detail card for one gap (exact endpoints, duration, action hint). */
+function GapHoverBody({
+  gap,
+  scheme,
+  tzOffsetMinutes,
+}: {
+  gap: GapFoldRecord
+  scheme: GapScheme
+  tzOffsetMinutes: number
+}): ReactNode {
+  const expanded = !gap.folded
+  const summary = gapSummaryText(gap)
+  const leftLabel = gap.trailing ? uiLabel('gapLastActivity') : uiLabel('gapLeave')
+  const rightLabel = gap.trailing ? (gap.toNow ? uiLabel('gapNow') : uiLabel('gapEnd')) : uiLabel('gapResume')
+  return (
+    <>
+      <div className="dtg-gap-peek-head">
+        <span className="dtg-popover-title">{uiLabel('gapPeekTitle')}</span>
+        <span className={expanded ? 'dtg-gap-peek-state dtg-gap-peek-state-open' : 'dtg-gap-peek-state'}>
+          {expanded ? uiLabel('gapPeekExpanded') : uiLabel('gapPeekFolded')}
+        </span>
+      </div>
+      <div className="dtg-gap-peek-summary">{summary}</div>
+      <div className="dtg-gap-peek-grid">
+        <span className="dtg-gap-peek-key">{leftLabel}</span>
+        <span className="dtg-gap-peek-val">{formatDateTime(gap.start, tzOffsetMinutes)}</span>
+        <span className="dtg-gap-peek-key">{rightLabel}</span>
+        <span className="dtg-gap-peek-val">{formatDateTime(gap.end, tzOffsetMinutes)}</span>
+        <span className="dtg-gap-peek-key">{uiLabel('gapDurationLabel')}</span>
+        <span className="dtg-gap-peek-val">{formatGapDuration(gap.durationMs, currentLocale())}</span>
+        <span className="dtg-gap-peek-key">{uiLabel('gapActionLabel')}</span>
+        <span className="dtg-gap-peek-val">{expanded ? uiLabel('gapClickCollapse') : uiLabel('gapClickExpand')}</span>
+      </div>
+      <div className="dtg-gap-peek-hint">
+        {expanded
+          ? uiLabel('gapOpenHint')
+          : scheme === 'B'
+            ? uiLabel('gapFoldHintB')
+            : uiLabel('gapFoldHintA')}
+      </div>
+    </>
+  )
+}
+
+/**
+ * The toolbar's "空白记录" popover: fold rule + gap style + (in scheme A) the exact
+ * record list. Fixed-positioned from the shell's toolbar button, clamped to the window,
+ * flipping above when there is no room below; closes on Escape or an outside press.
+ */
+function GapMenu({
+  anchor,
+  plan,
+  preferences,
+  onChangePreferences,
+  onToggleGap,
+  onClose,
+  tzOffsetMinutes,
+}: {
+  anchor: HTMLElement
+  plan: GapFoldPlan
+  preferences: GapPreferences
+  onChangePreferences?: (preferences: GapPreferences) => void
+  onToggleGap: (gapId: string) => void
+  onClose: () => void
+  tzOffsetMinutes: number
+}): ReactNode {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') onClose()
+    }
+    const onPointer = (event: MouseEvent): void => {
+      const target = event.target as Node | null
+      if (target !== null && (ref.current?.contains(target) === true || anchor.contains(target))) return
+      onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onPointer)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onPointer)
+    }
+  }, [anchor, onClose])
+
+  const rect = anchor.getBoundingClientRect()
+  const MARGIN = 6
+  const MAX_W = 340
+  const MAX_H = 460
+  const space = overlaySpace(anchor)
+  const boundsW = space.bounds.width
+  const boundsH = space.bounds.bottom - space.bounds.top
+  const relTop = rect.top - space.offsetY
+  const relLeft = rect.left - space.offsetX
+  const relBottom = relTop + rect.height
+  const width = Math.min(MAX_W, Math.max(160, boundsW - 2 * MARGIN))
+  const roomBelow = boundsH - relBottom - 2 * MARGIN
+  const roomAbove = relTop - 2 * MARGIN
+  const flipAbove = roomBelow < Math.min(MAX_H, 260) && roomAbove > roomBelow
+  const room = Math.max(0, flipAbove ? roomAbove : roomBelow)
+  const maxHeight = Math.max(120, Math.min(MAX_H, room))
+  const maxLeft = Math.max(MARGIN, boundsW - width - MARGIN)
+  const left = relLeft + width <= boundsW - MARGIN ? Math.max(MARGIN, relLeft) : maxLeft
+  const style: CSSProperties = {
+    left,
+    top: flipAbove ? Math.max(MARGIN, relTop - MARGIN - Math.min(MAX_H, maxHeight)) : relBottom + MARGIN,
+    width,
+    maxHeight,
+  }
+  const locale = currentLocale()
+  const totalMs = plan.records.reduce((sum, gap) => sum + gap.durationMs, 0)
+  const totalText = formatGapDuration(totalMs, locale)
+  const change = (next: Partial<GapPreferences>): void => {
+    onChangePreferences?.(normalizeGapPreferences({ ...preferences, ...next }))
+  }
+  return (
+    <div className="dtg-gap-menu" role="dialog" aria-label={uiLabel('gapMenuTitle')} ref={ref} style={style}>
+      <div className="dtg-gap-menu-head">
+        <span className="dtg-gap-menu-title">{uiLabel('gapMenuTitle')}</span>
+        <span className="dtg-gap-menu-total">
+          {plan.records.length > 0
+            ? uiLabel('gapTotal', { count: plan.records.length, duration: totalText })
+            : uiLabel('gapEmpty')}
+        </span>
+      </div>
+      <div className="dtg-gap-settings">
+        <label className="dtg-gap-field">
+          <span className="dtg-gap-field-label">{uiLabel('gapRuleLabel')}</span>
+          <select
+            className="dtg-gap-select"
+            aria-label={uiLabel('gapRuleLabel')}
+            value={String(preferences.rule)}
+            disabled={onChangePreferences === undefined}
+            onChange={(event) => {
+              const value = event.target.value
+              change({ rule: value === 'all' ? 'all' : (Number(value) as 2 | 4 | 8) })
+            }}
+          >
+            <option value="all">{uiLabel('gapRuleAll')}</option>
+            {[2, 4, 8].map((hours) => (
+              <option key={hours} value={String(hours)}>
+                {uiLabel('gapRuleHours', { hours })}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="dtg-gap-field">
+          <span className="dtg-gap-field-label">{uiLabel('gapSchemeLabel')}</span>
+          <select
+            className="dtg-gap-select"
+            aria-label={uiLabel('gapSchemeLabel')}
+            value={preferences.scheme}
+            disabled={onChangePreferences === undefined}
+            onChange={(event) => {
+              const value = event.target.value === 'B' ? 'B' : 'A'
+              change({ scheme: value })
+            }}
+          >
+            <option value="A">{uiLabel('gapSchemeA')}</option>
+            <option value="B">{uiLabel('gapSchemeB')}</option>
+          </select>
+        </label>
+      </div>
+      {preferences.scheme === 'A' ? (
+        <div className="dtg-gap-menu-list">
+          {plan.records.length === 0 ? (
+            <div className="dtg-gap-empty">{uiLabel('gapEmpty')}</div>
+          ) : (
+            plan.records.map((gap) => (
+              <GapRecordRow key={gap.id} gap={gap} onToggleGap={onToggleGap} tzOffsetMinutes={tzOffsetMinutes} />
+            ))
+          )}
+        </div>
+      ) : (
+        <div className="dtg-gap-menu-note">{uiLabel('gapStripNote')}</div>
+      )}
+      <div className="dtg-gap-menu-hint">{uiLabel('gapSettingsHint')}</div>
+    </div>
+  )
+}
+
 export function GanttChart(props: GanttChartProps): ReactNode {
   const {
     data,
@@ -312,9 +616,17 @@ export function GanttChart(props: GanttChartProps): ReactNode {
     follow,
     recenterKey,
     onJumpToNow,
+    gapPreferences,
+    onChangeGapPreferences,
+    gapMenuOpen,
+    onCloseGapMenu,
+    gapMenuAnchor,
+    gapSourceData,
+    onFollowChange,
   } = props
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const frameRef = useRef(0)
   const pendingScrollLeft = useRef<number | null>(null)
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
@@ -323,6 +635,32 @@ export function GanttChart(props: GanttChartProps): ReactNode {
   const [msPerPx, setMsPerPx] = useState<number | null>(null)
   /** The footer's "图例" popover. Closed by default: the chart must explain itself. */
   const [legendOpen, setLegendOpen] = useState(false)
+
+  /* ------------------------------------------------------- blank-gap folding */
+  /** Preferences are owned/persisted by the shell; a bare GanttChart uses defaults. */
+  const gapPrefs = normalizeGapPreferences(gapPreferences ?? DEFAULT_GAP_PREFERENCES)
+  const gapSource = gapSourceData ?? data
+  /**
+   * Expanded gaps are keyed by gap id (the gap's start instant). They are UI state, not
+   * a preference: a reload starts folded again, as the user asked.
+   */
+  const [expandedGapIds, setExpandedGapIds] = useState<ReadonlySet<string>>(() => new Set())
+  /**
+   * Scale captured when the first gap is expanded. While any gap is expanded the
+   * layout keeps this scale instead of re-fitting the wider (real-time) content; the
+   * canvas simply becomes wider and scrolls horizontally. Clearing it (last collapse,
+   * fit button, manual zoom, rule/range change) returns control to the normal scale.
+   */
+  const [expandedScale, setExpandedScale] = useState<number | null>(null)
+  /** The gap whose hover/focus detail card is open, anchored to a real element. */
+  const [hoveredGap, setHoveredGap] = useState<{ anchor: HTMLElement; gapId: string } | null>(null)
+  /** Set on expand so the layout effect can scroll the newly expanded gap into view. */
+  const pendingRevealGap = useRef<string | null>(null)
+  /** Keyboard focus handoff after a band/chip/pill is replaced by its counterpart. */
+  const pendingFocusGap = useRef<string | null>(null)
+  /** Programmatic focus restoration / a click swap must not pop the gap card open. */
+  const suppressGapPeek = useRef(false)
+  const suppressGapPeekTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   /**
    * The auto-fit scale, FROZEN while following.
    *
@@ -344,7 +682,7 @@ export function GanttChart(props: GanttChartProps): ReactNode {
    * number and needs no latch; turning follow off returns to fitting every render; and
    * a viewport-width change re-fits (the width is stored alongside the value).
    */
-  const [fitLatch, setFitLatch] = useState<{ width: number; span: number | null; msPerPx: number } | null>(null)
+  const [fitLatch, setFitLatch] = useState<{ width: number; span: number | null; foldKey: string; msPerPx: number } | null>(null)
   /**
    * OPTION A: the FROZEN left boundary of a range-filtered window.
    *
@@ -404,6 +742,9 @@ export function GanttChart(props: GanttChartProps): ReactNode {
         const found = el.contains(previous.anchor) ? previous.anchor : null
         return found === null ? null : previous
       })
+      // The gap detail card is anchored to an axis chip / pill that moves with the
+      // scroll too; dismiss it rather than leave it pointing at stale coordinates.
+      setHoveredGap(null)
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
@@ -427,8 +768,24 @@ export function GanttChart(props: GanttChartProps): ReactNode {
     [data, now, windowSpanMs, anchorStart],
   )
   const live = data.live !== false
-  const fittedMsPerPx = fitMsPerPx(win.durationMs, Math.max(1, viewport.width))
   const followActive = follow === true
+  /**
+   * The gap plan is computed before the fit: collapsed gaps are fixed-width and do NOT
+   * consume the active scale, so the auto-fit must fit only the remaining active time
+   * plus the folded bands. Expanded gaps are real time again (and the expanded-scale
+   * freeze keeps the user's chosen zoom until they collapse).
+   */
+  const gapPlan = useMemo(
+    () => planGapFolds(gapSource, win, {
+      rule: gapPrefs.rule,
+      scheme: gapPrefs.scheme,
+      expandedIds: expandedGapIds,
+      now,
+      live: win.live,
+    }),
+    [gapSource, win, gapPrefs.rule, gapPrefs.scheme, expandedGapIds, now],
+  )
+  const fittedMsPerPx = fitMsPerPxWithGaps(win.durationMs, gapPlan, Math.max(1, viewport.width))
   /**
    * (Re)anchor on the three invalidation events. The anchor value is `now - span` at
    * that moment; afterwards it is a constant, which is precisely what stops the old
@@ -456,7 +813,8 @@ export function GanttChart(props: GanttChartProps): ReactNode {
    * window the scale was fitted to no longer exists. Nothing else re-fits while
    * following — least of all the ticking clock.
    */
-  const fitKey = { width: Math.max(1, viewport.width), span: windowSpanMs ?? null }
+  const foldKey = `${gapPrefs.rule}|${gapPrefs.scheme}`
+  const fitKey = { width: Math.max(1, viewport.width), span: windowSpanMs ?? null, foldKey }
   useEffect(() => {
     if (!followActive || msPerPx !== null) {
       // Any other mode: the latch must not survive to be reused by a later follow turn.
@@ -464,9 +822,9 @@ export function GanttChart(props: GanttChartProps): ReactNode {
       return
     }
     setFitLatch((previous) =>
-      previous !== null && previous.width === fitKey.width && previous.span === fitKey.span
+      previous !== null && previous.width === fitKey.width && previous.span === fitKey.span && previous.foldKey === fitKey.foldKey
         ? previous
-        : { width: fitKey.width, span: fitKey.span, msPerPx: fittedMsPerPx },
+        : { width: fitKey.width, span: fitKey.span, foldKey: fitKey.foldKey, msPerPx: fittedMsPerPx },
     )
   })
   /**
@@ -474,8 +832,10 @@ export function GanttChart(props: GanttChartProps): ReactNode {
    * Everything else (follow off, manual zoom, viewport resize, filter change) fits as
    * before. A manual zoom is already a number and needs no latch.
    */
-  const effectiveMsPerPx =
+  const baseMsPerPx =
     msPerPx ?? (followActive && fitLatch !== null ? fitLatch.msPerPx : fittedMsPerPx)
+  /** Expanded gaps freeze the scale that was current when the first one opened. */
+  const effectiveMsPerPx = expandedScale ?? baseMsPerPx
   const tzOffsetMinutes = -new Date(now).getTimezoneOffset()
   /**
    * Lane id -> resolved paint, and session id -> lane id.
@@ -537,10 +897,133 @@ export function GanttChart(props: GanttChartProps): ReactNode {
           // Only FOLLOW mode gets the trailing gutter; with it off, contentWidth is
           // byte-for-byte the data width, which is what the layout's own locks assume.
           follow: follow === true,
+          // The SAME plan options as the fit above; the layout recomputes the plan from
+          // the same source/window so every layer shares one x(t).
+          gapFold: {
+            rule: gapPrefs.rule,
+            scheme: gapPrefs.scheme,
+            expandedIds: expandedGapIds,
+            source: gapSource,
+          },
         },
       ),
-    [data, now, effectiveMsPerPx, viewport.width, viewport.height, scroll.left, scroll.top, windowSpanMs, anchorStart, follow],
+    [
+      data,
+      now,
+      effectiveMsPerPx,
+      viewport.width,
+      viewport.height,
+      scroll.left,
+      scroll.top,
+      windowSpanMs,
+      anchorStart,
+      follow,
+      gapPrefs.rule,
+      gapPrefs.scheme,
+      expandedGapIds,
+      gapSource,
+    ],
   )
+
+  /* ------------------------------------------------------- gap interaction */
+
+  /**
+   * Anchor the gap detail card to the axis chip when the pointer/focus is on a tall
+   * lane band: anchoring a popover to a 400px-tall band makes "room below" meaningless.
+   * The chip carries the same x and sits on the axis where a tooltip belongs.
+   */
+  /**
+   * Suppress hover/focus cards for a short window around a click-driven swap. React's
+   * synthetic focus event can be delivered after the synchronous focus() call returns,
+   * so a boolean flipped back immediately is not reliable; a timer is.
+   */
+  const suppressGapPeekBriefly = useCallback((): void => {
+    suppressGapPeek.current = true
+    if (suppressGapPeekTimer.current !== null) clearTimeout(suppressGapPeekTimer.current)
+    suppressGapPeekTimer.current = setTimeout(() => {
+      suppressGapPeek.current = false
+      suppressGapPeekTimer.current = null
+    }, 180)
+  }, [])
+  useEffect(
+    () => () => {
+      if (suppressGapPeekTimer.current !== null) clearTimeout(suppressGapPeekTimer.current)
+    },
+    [],
+  )
+
+  const openGapHover = useCallback((gapId: string, anchor: HTMLElement): void => {
+    if (suppressGapPeek.current) return
+    setHoveredPopover(null)
+    const isChip = anchor.hasAttribute('data-gap-chip')
+    const chip = isChip
+      ? anchor
+      : rootRef.current?.querySelector<HTMLElement>(`[data-gap-chip="${gapId.replace(/"/g, '')}"]`) ?? anchor
+    setHoveredGap({ anchor: chip, gapId })
+  }, [])
+  const closeGapHover = useCallback(() => setHoveredGap(null), [])
+
+  /**
+   * Expand or collapse one gap. Expanding the first gap freezes the CURRENT effective
+   * scale (no auto re-fit), pauses follow while the board is live, and asks the layout
+   * effect to scroll the expanded span into view. Collapsing the last one releases the
+   * freeze; a manual zoom (`msPerPx !== null`) is left untouched.
+   */
+  const toggleGap = useCallback(
+    (gapId: string): void => {
+      setHoveredGap(null)
+      setHoveredPopover(null)
+      suppressGapPeekBriefly()
+      // Only hand focus back to the chart when the activation came from a chart
+      // control. A record button in the menu/strip keeps its own focus because its
+      // keyed row survives the state change.
+      const active = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null)
+      const fromChartControl =
+        active !== null &&
+        (active.hasAttribute('data-gap-band') ||
+          active.hasAttribute('data-gap-chip') ||
+          active.hasAttribute('data-gap-open'))
+      pendingFocusGap.current = fromChartControl ? gapId : null
+      if (expandedGapIds.has(gapId)) {
+        const next = new Set(expandedGapIds)
+        next.delete(gapId)
+        setExpandedGapIds(next)
+        if (next.size === 0) {
+          setExpandedScale(null)
+          if (msPerPx === null) setFitLatch(null)
+        }
+        return
+      }
+      const next = new Set(expandedGapIds)
+      next.add(gapId)
+      setExpandedGapIds(next)
+      if (expandedScale === null) setExpandedScale(baseMsPerPx)
+      pendingRevealGap.current = gapId
+      if (followActive && live) onFollowChange?.(false)
+    },
+    [expandedGapIds, expandedScale, baseMsPerPx, msPerPx, followActive, live, onFollowChange, suppressGapPeekBriefly],
+  )
+
+  /**
+   * Changing the fold rule, the range filter or the session invalidates the expanded
+   * set (and the frozen scale) so the new plan is fitted cleanly. Scheme switches keep
+   * expansion; only the fixed band width changes.
+   */
+  const gapResetKey = `${data.sessionId}|${gapPrefs.rule}|${windowSpanMs ?? 'all'}`
+  const gapResetRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (gapResetRef.current === null) {
+      gapResetRef.current = gapResetKey
+      return
+    }
+    if (gapResetRef.current === gapResetKey) return
+    gapResetRef.current = gapResetKey
+    setExpandedGapIds(new Set())
+    setExpandedScale(null)
+    pendingRevealGap.current = null
+    pendingFocusGap.current = null
+    setHoveredGap(null)
+  }, [gapResetKey])
 
   /* ------------------------------------------------- measurement + scroll */
 
@@ -616,6 +1099,45 @@ export function GanttChart(props: GanttChartProps): ReactNode {
     [],
   )
 
+  /**
+   * After an expansion the layout is wider; keep the newly expanded gap in view with
+   * ordinary horizontal scroll, WITHOUT touching the scale (the frozen scale is what
+   * keeps active bars where the user left them). Runs before paint so there is no jump.
+   */
+  useLayoutEffect(() => {
+    const id = pendingRevealGap.current
+    if (id === null) return
+    const gap = layout.gaps.find((entry) => entry.id === id)
+    if (gap === undefined || gap.folded) return
+    pendingRevealGap.current = null
+    const el = scrollRef.current
+    if (el === null) return
+    const viewLeft = el.scrollLeft
+    const viewRight = viewLeft + viewport.width
+    if (gap.x < viewLeft + 2 || gap.x + gap.w > viewRight - 2) {
+      const maxScroll = Math.max(0, layout.contentWidth - viewport.width)
+      const target = clamp(gap.x - Math.min(24, viewport.width / 6), 0, maxScroll)
+      if (Math.abs(target - el.scrollLeft) > 0.5) {
+        el.scrollLeft = target
+        syncScroll()
+      }
+    }
+  }, [layout, viewport.width, syncScroll])
+
+  /** Restore focus to the replacement control after a band<->pill swap (no popover). */
+  useLayoutEffect(() => {
+    const id = pendingFocusGap.current
+    if (id === null) return
+    const query = expandedGapIds.has(id)
+      ? `[data-gap-open="${id}"]`
+      : `[data-gap-band="${id}"], [data-gap-chip="${id}"]`
+    const target = rootRef.current?.querySelector<HTMLElement>(query) ?? null
+    if (target === null) return
+    pendingFocusGap.current = null
+    suppressGapPeekBriefly()
+    target.focus({ preventScroll: true })
+  }, [layout, expandedGapIds, suppressGapPeekBriefly])
+
   /* ---------------------------------------------------------------- zoom */
 
   const applyZoom = useCallback(
@@ -624,12 +1146,19 @@ export function GanttChart(props: GanttChartProps): ReactNode {
       const next = clampZoomMsPerPx(requested, effectiveMsPerPx)
       if (next === effectiveMsPerPx) return
       if (el !== null) {
-        const timeAtCursor = win.start + (el.scrollLeft + cursorX) * effectiveMsPerPx
-        pendingScrollLeft.current = Math.max(0, (timeAtCursor - win.start) / next - cursorX)
+        // Use the piecewise map for both directions so the instant under the cursor
+        // stays under it even when the board contains folded gaps; with no folds this
+        // reduces exactly to the old linear anchor.
+        const before = buildGapTimeMap(gapPlan, win, effectiveMsPerPx)
+        const after = buildGapTimeMap(gapPlan, win, next)
+        const timeAtCursor = before.timeAtX(el.scrollLeft + cursorX)
+        pendingScrollLeft.current = Math.max(0, after.xOf(timeAtCursor) - cursorX)
       }
       setMsPerPx(next)
+      // A manual zoom wins over the expansion freeze: the new scale is explicit.
+      setExpandedScale(null)
     },
-    [effectiveMsPerPx, win.start],
+    [effectiveMsPerPx, gapPlan, win],
   )
 
   useLayoutEffect(() => {
@@ -685,6 +1214,8 @@ export function GanttChart(props: GanttChartProps): ReactNode {
     // Read the LAYOUT's window and scale, not a re-derivation: they already carry
     // the time filter, and using anything else put every wait off the canvas.
     const laneWindow = { start: layout.window.start, end: layout.window.end }
+    // Waits must obey the same folded time map as spans and markers.
+    const timeToX = buildGapTimeMap(gapPlan, layout.window, layout.msPerPx).xOf
     data.lanes.forEach((lane, index) => {
       const waits = lane.waits
       if (waits === undefined || waits.length === 0) return
@@ -700,11 +1231,12 @@ export function GanttChart(props: GanttChartProps): ReactNode {
           scrollLeft: scroll.left,
           laneY: DEFAULT_HEADER_HEIGHT + index * DEFAULT_LANE_HEIGHT,
           laneHeight: DEFAULT_LANE_HEIGHT,
+          timeToX,
         }),
       )
     })
     return out
-  }, [data, layout.window.start, layout.window.end, layout.msPerPx, viewport.width, scroll.left])
+  }, [data, gapPlan, layout.window, layout.msPerPx, viewport.width, scroll.left])
 
   /**
    * Does this element own the currently open popover? Stable across renders so it can
@@ -724,15 +1256,27 @@ export function GanttChart(props: GanttChartProps): ReactNode {
     to: formatDateTime(win.end, tzOffsetMinutes),
   })}${live ? '' : `, ${uiLabel('frozenHint')}`}`
   const drawnPerLane = (box: LaneBox): number => box.lane.tasks.length
+  const visibleFoldedGaps = layout.gaps.filter((gap) => gap.folded && gap.visible)
+  const expandedGaps = layout.gaps.filter((gap) => !gap.folded)
+  const hoveredGapRecord = hoveredGap === null ? undefined : gapPlan.records.find((gap) => gap.id === hoveredGap.gapId)
 
   return (
     <div
+      ref={rootRef}
       className={['dtg-chart', visible ? '' : 'dtg-paused', live ? '' : 'dtg-frozen'].filter(Boolean).join(' ')}
       role="group"
       aria-label={chartAria}
       data-dsh-task-gantt=""
       data-dtg-live={live ? 'true' : 'false'}
+      data-gap-scheme={gapPrefs.scheme}
     >
+      {gapPrefs.scheme === 'B' && gapPlan.records.length > 0 ? (
+        <GapRecordStrip
+          gaps={gapPlan.records}
+          onToggleGap={toggleGap}
+          tzOffsetMinutes={tzOffsetMinutes}
+        />
+      ) : null}
       <div className="dtg-body">
         <div className="dtg-heads" style={{ width: LANE_HEAD_WIDTH }}>
           <div
@@ -767,7 +1311,17 @@ export function GanttChart(props: GanttChartProps): ReactNode {
             className="dtg-canvas"
             style={{ width: layout.contentWidth, height: layout.contentHeight }}
           >
-            <Axis layout={layout} tzOffsetMinutes={tzOffsetMinutes} live={live} onJumpToNow={onJumpToNow} />
+            <Axis
+              layout={layout}
+              tzOffsetMinutes={tzOffsetMinutes}
+              live={live}
+              onJumpToNow={onJumpToNow}
+              gaps={layout.gaps}
+              gapScheme={gapPrefs.scheme}
+              onGapToggle={toggleGap}
+              onGapHover={openGapHover}
+              onGapLeave={closeGapHover}
+            />
             <div className="dtg-layer" aria-hidden="true">
               {layout.lanes.map((lane) => (
                 <span
@@ -779,6 +1333,20 @@ export function GanttChart(props: GanttChartProps): ReactNode {
                   style={{ top: lane.y, width: layout.dataWidth, height: lane.height }}
                 />
               ))}
+              {expandedGaps
+                .filter((gap) => gap.visible)
+                .map((gap) => (
+                  <span
+                    key={`gap-open-bg:${gap.id}`}
+                    className="dtg-gap-open-bg"
+                    style={{
+                      left: gap.x,
+                      width: gap.w,
+                      top: DEFAULT_HEADER_HEIGHT,
+                      height: Math.max(0, layout.contentHeight - DEFAULT_HEADER_HEIGHT),
+                    }}
+                  />
+                ))}
               {/* Gridlines only where there is data. The AXIS still labels the gutter
                   (see `axisExtentPx`), so the strip reads as future time rather than a
                   bare band; a gridline out there would imply events that do not exist. */}
@@ -828,6 +1396,7 @@ export function GanttChart(props: GanttChartProps): ReactNode {
                       setHoveredPopover(null)
                       return
                     }
+                    setHoveredGap(null)
                     const resolved = markerPaint(marker, laneColors, laneIdOf, userPaint, systemPaint)
                     const questionDetail = marker.question
                     setHoveredPopover({
@@ -870,6 +1439,7 @@ export function GanttChart(props: GanttChartProps): ReactNode {
                 msPerPx={layout.msPerPx}
                 color={laneColors.get(rect.laneId)}
                 onHoverChange={(element) => {
+                  if (element !== null) setHoveredGap(null)
                   setHoveredPopover(element === null ? null : { anchor: element, kind: 'task', taskId: rect.task.id })
                 }}
                 isPopoverAnchor={isPopoverAnchor}
@@ -888,6 +1458,68 @@ export function GanttChart(props: GanttChartProps): ReactNode {
                 </span>
               ) : null,
             )}
+            {visibleFoldedGaps.map((gap) => {
+              const summary = gapSummaryText(gap)
+              const range = gapRangeText(gap, tzOffsetMinutes)
+              const aria = uiLabel(gap.folded ? 'gapAriaFold' : 'gapAriaOpen', { summary, range })
+              return (
+                <button
+                  key={`gap-band:${gap.id}`}
+                  type="button"
+                  className={gapPrefs.scheme === 'A' ? 'dtg-gap-band dtg-gap-band-a' : 'dtg-gap-band dtg-gap-band-b'}
+                  data-gap-band={gap.id}
+                  aria-expanded={false}
+                  aria-label={aria}
+                  style={{
+                    left: gap.x,
+                    width: gap.w,
+                    top: DEFAULT_HEADER_HEIGHT,
+                    height: Math.max(0, layout.contentHeight - DEFAULT_HEADER_HEIGHT),
+                  }}
+                  onClick={() => toggleGap(gap.id)}
+                  onMouseEnter={(event) => openGapHover(gap.id, event.currentTarget)}
+                  onMouseLeave={closeGapHover}
+                  onFocus={(event) => openGapHover(gap.id, event.currentTarget)}
+                  onBlur={closeGapHover}
+                >
+                  {gapPrefs.scheme === 'A' ? (
+                    <span className="dtg-gap-label">{summary}</span>
+                  ) : null}
+                </button>
+              )
+            })}
+            {expandedGaps
+              .filter((gap) => gap.x + gap.w >= scroll.left - 80 && gap.x <= scroll.left + viewport.width + 80)
+              .map((gap) => {
+                const summary = gapSummaryText(gap)
+                const range = gapRangeText(gap, tzOffsetMinutes)
+                const aria = uiLabel(gap.folded ? 'gapAriaFold' : 'gapAriaOpen', { summary, range })
+                const width = Math.min(300, Math.max(58, gap.w - 12))
+                const left = Math.max(0, Math.min(gap.x + 6, Math.max(0, layout.contentWidth - width - 4)))
+                return (
+                  <button
+                    key={`gap-open:${gap.id}`}
+                    type="button"
+                    className="dtg-gap-open-pill"
+                    data-gap-open={gap.id}
+                    aria-expanded={true}
+                    aria-label={aria}
+                    style={{
+                      left,
+                      width,
+                      top: DEFAULT_HEADER_HEIGHT + 6,
+                    }}
+                    onClick={() => toggleGap(gap.id)}
+                    onMouseEnter={(event) => openGapHover(gap.id, event.currentTarget)}
+                    onMouseLeave={closeGapHover}
+                    onFocus={(event) => openGapHover(gap.id, event.currentTarget)}
+                    onBlur={closeGapHover}
+                  >
+                    <span className="dtg-gap-open-text">{summary}</span>
+                    <span className="dtg-gap-open-action">{uiLabel('gapCollapse')}</span>
+                  </button>
+                )
+              })}
           </div>
         </div>
       </div>
@@ -908,6 +1540,15 @@ export function GanttChart(props: GanttChartProps): ReactNode {
         `position: fixed` from the card's own `getBoundingClientRect()` then places
         it in viewport coordinates, where neither container can clip it.
       */}
+      {hoveredGap !== null && hoveredGapRecord !== undefined ? (
+        <HoverPopover anchor={hoveredGap.anchor}>
+          <GapHoverBody
+            gap={hoveredGapRecord}
+            scheme={gapPrefs.scheme}
+            tzOffsetMinutes={tzOffsetMinutes}
+          />
+        </HoverPopover>
+      ) : null}
       {hoveredPopover === null ? null : (
         <HoverPopover anchor={hoveredPopover.anchor}>
           {hoveredPopover.kind === 'message'
@@ -940,7 +1581,11 @@ export function GanttChart(props: GanttChartProps): ReactNode {
         <button
           type="button"
           className="dtg-foot-btn"
-          onClick={() => setMsPerPx(null)}
+          onClick={() => {
+            setMsPerPx(null)
+            setExpandedScale(null)
+            setFitLatch(null)
+          }}
           title={uiLabel('zoomReset')}
           aria-label={uiLabel('zoomReset')}
         >
@@ -976,9 +1621,21 @@ export function GanttChart(props: GanttChartProps): ReactNode {
         <LegendPopover
           markerCount={markerCount}
           waitBandCount={waitBandCount}
+          gapCount={gapPlan.records.length}
           unplaced={layout.unplacedTaskIds.length}
           live={live}
           onClose={() => setLegendOpen(false)}
+        />
+      ) : null}
+      {gapMenuOpen === true && gapMenuAnchor?.current != null ? (
+        <GapMenu
+          anchor={gapMenuAnchor.current}
+          plan={gapPlan}
+          preferences={gapPrefs}
+          onChangePreferences={onChangeGapPreferences}
+          onToggleGap={toggleGap}
+          onClose={onCloseGapMenu ?? (() => undefined)}
+          tzOffsetMinutes={tzOffsetMinutes}
         />
       ) : null}
     </div>
@@ -1230,18 +1887,59 @@ function Axis({
   tzOffsetMinutes,
   live,
   onJumpToNow,
+  gaps,
+  gapScheme,
+  onGapToggle,
+  onGapHover,
+  onGapLeave,
 }: {
   layout: TimelineLayout
   tzOffsetMinutes: number
   live: boolean
   onJumpToNow?: (() => void) | undefined
+  gaps: readonly GapFoldRect[]
+  gapScheme: GapScheme
+  onGapToggle: (gapId: string) => void
+  onGapHover: (gapId: string, anchor: HTMLElement) => void
+  onGapLeave: () => void
 }): ReactNode {
   const marker = layout.endMarker
   // The axis clips at the canvas edge; near the right edge the label flips to
   // the left of its line so it stays readable.
   const flipLabel = marker !== null && marker.x > layout.contentWidth - 60
+  // A folded trailing gap puts its chip right against the NOW line; the NOW capsule
+  // would cover that chip and its label. The toolbar NOW button still jumps to now,
+  // so the axis capsule steps aside for the gap record.
+  const nowHeadHidden = gaps.some((gap) => gap.trailing && gap.folded)
+  const locale = currentLocale()
   return (
     <div className="dtg-axis" style={{ height: DEFAULT_HEADER_HEIGHT, width: layout.contentWidth }}>
+      {gaps.filter((gap) => gap.folded && gap.visible).map((gap) => {
+        const chipWidth = gapScheme === 'A' ? Math.min(44, Math.max(18, gap.w - 4)) : 18
+        const left = gap.x + Math.max(0, (gap.w - chipWidth) / 2)
+        const summary = gapSummaryText(gap)
+        const range = gapRangeText(gap, tzOffsetMinutes)
+        const aria = uiLabel('gapAriaFold', { summary, range })
+        return (
+          <button
+            key={`gap-chip:${gap.id}`}
+            type="button"
+            className={gapScheme === 'A' ? 'dtg-gap-chip dtg-gap-chip-a' : 'dtg-gap-chip dtg-gap-chip-b'}
+            data-gap-chip={gap.id}
+            aria-expanded={false}
+            aria-label={aria}
+            style={{ left, width: chipWidth }}
+            onClick={() => onGapToggle(gap.id)}
+            onMouseEnter={(event) => onGapHover(gap.id, event.currentTarget)}
+            onMouseLeave={onGapLeave}
+            onFocus={(event) => onGapHover(gap.id, event.currentTarget)}
+            onBlur={onGapLeave}
+          >
+            <GapBreakIcon />
+            {gapScheme === 'A' ? <span>{formatGapCompact(gap.durationMs, locale)}</span> : null}
+          </button>
+        )
+      })}
       {layout.ticks.map((tick) => (
         <span
           key={`tick:${tick.time}`}
@@ -1263,7 +1961,7 @@ function Axis({
           </span>
         </span>
       ))}
-      {marker === null || !marker.visible ? null : (
+      {marker === null || !marker.visible || nowHeadHidden ? null : (
         <button
           type="button"
           className={live ? 'dtg-now-head' : 'dtg-now-head dtg-now-head-ended'}
@@ -1452,13 +2150,18 @@ export function waitBandRects(
     laneY?: number
     /** Height of the lane row, used to size the band. */
     laneHeight?: number
+    /** Optional piecewise time map; folded charts pass the same map as the lanes. */
+    timeToX?: (time: number) => number
   },
 ): WaitBandRect[] {
   const msPerPx = input.msPerPx > 0 ? input.msPerPx : 1
   const width = input.viewportWidth ?? Number.POSITIVE_INFINITY
   const scrollLeft = input.scrollLeft ?? 0
-  const toX = (time: number): number =>
-    (clamp(time, input.windowStart, input.windowEnd) - input.windowStart) / msPerPx
+  const piecewise = input.timeToX
+  const toX = (time: number): number => {
+    const clamped = clamp(time, input.windowStart, input.windowEnd)
+    return piecewise === undefined ? (clamped - input.windowStart) / msPerPx : piecewise(clamped)
+  }
   const out: WaitBandRect[] = []
   for (const wait of waits) {
     if (wait === null || typeof wait !== 'object') continue
@@ -2565,7 +3268,9 @@ const TASK_BAR_STATE_MIN_WIDTH = 58
 function ClaimRail({ rect, msPerPx }: { rect: TaskCardRect; msPerPx: number }): ReactNode {
   const width = Math.max(0, rect.w)
   const claimAt = rect.claimAt
-  const offset = claimOffsetPx(rect, msPerPx)
+  // The layout computes the offset through the piecewise gap map; the pure linear
+  // fallback keeps hand-built test rects (which omit the field) working.
+  const offset = rect.claimOffset ?? claimOffsetPx(rect, msPerPx)
   return (
     <span
       className="dtg-claim"
@@ -2590,12 +3295,14 @@ function ClaimRail({ rect, msPerPx }: { rect: TaskCardRect; msPerPx: number }): 
 function LegendPopover({
   markerCount,
   waitBandCount,
+  gapCount,
   unplaced,
   live,
   onClose,
 }: {
   markerCount: number
   waitBandCount: number
+  gapCount: number
   unplaced: number
   live: boolean
   onClose: () => void
@@ -2633,6 +3340,12 @@ function LegendPopover({
           <span className="dtg-legend-card" />
           {uiLabel('taskLegend')}
         </span>
+        {gapCount === 0 ? null : (
+          <span className="dtg-legend-item" title={uiLabel('gapLegendHint')}>
+            <span className="dtg-legend-gap" aria-hidden="true" />
+            {uiLabel('gapLegend')}
+          </span>
+        )}
         <span className="dtg-legend-item" title={uiLabel('claimLegend')}>
           <span className="dtg-legend-claim" />
           {uiLabel('claimLegend')}
