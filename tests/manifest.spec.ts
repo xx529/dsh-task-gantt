@@ -41,7 +41,7 @@ interface Manifest {
     client?: { platform?: string; inject?: string[]; external?: string[]; immediately?: boolean }
   }
   repository?: { type?: string; url?: string }
-  engines?: { node?: string }
+  engines?: { node?: string; dsh?: string }
 }
 
 const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as Manifest
@@ -111,6 +111,14 @@ describe('market manifest compatibility', () => {
     expect(pkg.engines?.node).toBeDefined()
     const minimum = Number((pkg.engines?.node ?? '').replace(/[^\d]/g, ''))
     expect(minimum).toBeGreaterThanOrEqual(20)
+  })
+
+  it('declares the DSH engine window that admits 0.3.0 prereleases while keeping the 0.2.x baseline', () => {
+    // The host preflight evaluates this range with includePrerelease: true
+    // (0.3.0-rc3 app-boot/lib/index.js satisfies()), and ignores dsh peers when
+    // engines.dsh is present. >=0.2.0-rc.2 keeps the documented development
+    // baseline; <0.4.0 admits 0.3.0-rc3/rc.4 and the 0.3 line.
+    expect(pkg.engines?.dsh).toBe('>=0.2.0-rc.2 <0.4.0')
   })
 })
 

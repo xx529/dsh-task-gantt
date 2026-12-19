@@ -1,6 +1,6 @@
 {
   "name": "dsh-task-gantt",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Agent-team task Gantt chart for the DSH sidebar — teammates on the y-axis, real session time on the x-axis, task title and summary in every bar. · DSH 侧边栏的 agent team 任务甘特图。",
   "license": "MIT",
   "type": "module",
@@ -84,6 +84,7 @@
     "vitest": "^3.0.0"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": ">=0.2.0-rc.2 <0.4.0"
   }
 }

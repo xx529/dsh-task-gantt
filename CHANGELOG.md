@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.3.8 — 2026-12-19
+
+**DSH 0.3.0-rc3 升级准备：新增显式 `engines.dsh` 版本窗口，无代码级兼容改动**
+
+1. **版本声明。** `package.json` 新增 `engines.dsh: ">=0.2.0-rc.2 <0.4.0"`：下界沿用既有开发基准
+   `0.2.0-rc.2`，上界覆盖 0.3 整条线（含 `0.3.0-rc3` / `0.3.0-rc.4`），`0.4.0` 被排除。此前本包只有
+   `engines.node`，既无 `engines.dsh` 也无 `@deepseek-ai/dsh-*` peer，宿主预检因无版本约束而放行；
+   现在由显式窗口决定，同时保留 `@deepseek-ai/cordis@^4.0.0`（optional）作为唯一 peer。
+2. **rc3 静态核对。** 对照 `@deepseek-ai/dsh@0.3.0-rc.3` 的 `dsh-app-boot` 预检实现
+   （`semver.satisfies(runtimeVersion, range, { includePrerelease: true })`，有 `engines.dsh` 时
+   忽略 DSH peers）复算：`0.3.0-rc3` 与 `0.3.0` 均满足该范围；宿主依赖的
+   `@deepseek-ai/cordis ~4.2.1` 满足 `^4.0.0`。本插件使用的 `webServer` / `agents` /
+   `sessionPersistence` / `agentTeams.isEnabled` / `agentTeams.listTasks` 以及客户端
+   `sessions` / `sidebarRight` / `uiWorkspace` / `betterSidebar`（结构探测）在 rc3 仍在，
+   未发现需改代码的兼容问题。
+3. **隔离 profile 实机验证（2026-12-19）。** 统一隔离验证第 2 轮（DSH `0.3.0-rc3`，临时
+   Node `24.22.3`、临时 `DSH_HOME`、无 `compatibility.json` 豁免；profile 另装
+   `dsh-better-sidebar@0.35.1` 作为右侧栏辅助）通过：右侧栏「任务甘特图」页签渲染，页脚显示
+   `v0.3.8`；Host `POST /dsh-task-gantt/api/ping` owner 200、`/timeline` 对工作会话返回
+   lanes/spans、未认证 401。限制：未构造真实多 teammate Agent Team 任务数据集，主要覆盖
+   页签/渲染、单会话时间线与鉴权。
+4. **元数据同步。** `BUILD_LABEL` 与 `package.json` 版本同步为 `0.3.8`（面板页脚构建标识），
+   重新构建 `lib/`；中英文 README 的运行要求同步说明 `engines.dsh` 窗口。
+
+验证：`pnpm run typecheck`、`pnpm run test`（49 files / 1011 passed / 1 skipped）、`pnpm run build`、`pnpm run verify:build`、`pnpm run verify:meta` 均通过。用 `semver@7` 按 rc3 预检同一参数复算：`0.3.0-rc3` 与 `0.3.0` 满足 `>=0.2.0-rc.2 <0.4.0`，`0.4.0` 不满足；`@deepseek-ai/cordis 4.2.1` 满足 `^4.0.0`。
+
 ## 0.3.7 — 2026-12-18
 
 **空白缺口裁剪：把「整体停止 → 下次开始」的无运行区间折叠成可展开的记录，时间轴不再被长空白撑开**
