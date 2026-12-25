@@ -118,7 +118,7 @@ describe('market manifest compatibility', () => {
     // (0.3.0-rc3 app-boot/lib/index.js satisfies()), and ignores dsh peers when
     // engines.dsh is present. >=0.2.0-rc.2 keeps the documented development
     // baseline; <0.4.0 admits 0.3.0-rc3/rc.4 and the 0.3 line.
-    expect(pkg.engines?.dsh).toBe('>=0.2.0-rc.2 <0.4.0')
+    expect(pkg.engines?.dsh).toBe('>=0.2.0-rc.2 <0.4.0 || >=0.3.0-rc.5 <0.4.0')
   })
 })
 

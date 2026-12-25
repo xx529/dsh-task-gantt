@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.9 — 2026-12-26
+
+**DSH 0.3.0-rc.5 兼容声明：显式补 `>=0.3.0-rc.5 <0.4.0` 版本段，无运行时行为改动**
+
+1. **版本声明。** `engines.dsh` 改为 `>=0.2.0-rc.2 <0.4.0 || >=0.3.0-rc.5 <0.4.0`。原范围在宿主
+   `semver.satisfies(..., { includePrerelease: true })` 门禁下已接受 `0.3.0-rc.5`；显式补段后
+   默认 semver 语义（npm/pnpm peer 检查等）也接受 rc.5，并留下明确的 rc.5 支持声明。上界仍
+   `<0.4.0`，0.2.x 下界保留，未放宽到 0.4。
+2. **rc.5 实机核对。** 运行宿主实读 `0.3.0-rc.5`：`include:dsh-task-gantt` 行 active；上游 rc.5
+   第 3 轮 `/dsh-task-gantt/api/ping` 200。页签注册走 `ctx.betterSidebar.registerTab`，本轮未在
+   实际宿主重新点开甘特页签（上游第 1 轮残留：API 200 但页签入口未定位）。
+3. **元数据同步。** `BUILD_LABEL` 与 `package.json` 版本同步为 `0.3.9`，重新构建 `lib/`；中英文
+   README 的 DSH 要求同步更新。
+
 ## 0.3.8 — 2026-12-19
 
 **DSH 0.3.0-rc3 升级准备：新增显式 `engines.dsh` 版本窗口，无代码级兼容改动**

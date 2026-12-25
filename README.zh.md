@@ -52,20 +52,25 @@
 
 | 要求 | 值 |
 |---|---|
-| DSH | `>=0.2.0-rc.2 <0.4.0`（写在 `engines.dsh`；已在 0.2.2-rc.2 / rc.1、0.2.1 与 0.3.0-rc3 上运行验证，开发基准为 0.2.0-rc.2） |
+| DSH | `>=0.2.0-rc.2 <0.4.0 \|\| >=0.3.0-rc.5 <0.4.0`（写在 `engines.dsh`；已在 0.2.2-rc.2 / rc.1、0.2.1、0.3.0-rc3 与 0.3.0-rc5 上运行验证，开发基准为 0.2.0-rc.2） |
 | dsh-better-sidebar | `>= 0.4.0`（引入 `ctx.betterSidebar` 注册表服务的版本） |
 | Node | `>= 20`（本插件）——DSH 0.2.2 本体要求 Node >= 24.9 |
 | Profile | 任意带浏览器的 DSH Web profile |
 
 插件只声明一个 peer：`@deepseek-ai/cordis@^4.0.0`，且标为 optional。它**故意不声明**
 任何 `@deepseek-ai/dsh-*` peer —— 宿主启动预检会评估这些范围，不满足时会静默禁掉整个
-profile 行。DSH 版本窗口写在 `engines.dsh`（`>=0.2.0-rc.2 <0.4.0`），同一预检以
+profile 行。DSH 版本窗口写在 `engines.dsh`（`>=0.2.0-rc.2 <0.4.0 || >=0.3.0-rc.5 <0.4.0`），同一预检以
 `includePrerelease: true` 评估它，`0.3.0-rc3` 可通过。详见 [`docs/DESIGN.md`](docs/DESIGN.md) §8。
 
 DSH `0.3.0-rc3` 已于 2026-12-19 在隔离 rc3 web profile 中实机验证通过：右侧栏「任务甘特图」
 页签渲染 `v0.3.8`；Host `POST /dsh-task-gantt/api/ping` 与 `/timeline` owner 返回 200、
 未认证返回 401。验证范围为页签/渲染、单会话时间线与鉴权；未覆盖真实多 teammate Agent Team
 任务数据集。
+
+DSH `0.3.0-rc.5`（2026-12-26，v0.3.9）：运行宿主实读 `0.3.0-rc.5`，`include:dsh-task-gantt`
+行 active；上游 rc.5 第 3 轮 `/dsh-task-gantt/api/ping` 返回 200。页签注册走
+`ctx.betterSidebar.registerTab`；本轮未在实际宿主重新点开甘特页签（上游第 1 轮残留：API 200
+但页签入口未定位）。
 
 如果没装 `dsh-better-sidebar`，插件照样加载，只打一条 warn 日志，没有页签可注册而已。
 

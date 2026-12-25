@@ -63,7 +63,7 @@ this README does not restate untested claims as results.
 
 | Requirement | Value |
 |---|---|
-| DSH | `>=0.2.0-rc.2 <0.4.0` in `engines.dsh` (runtime-validated on 0.2.2-rc.2, 0.2.2-rc.1, 0.2.1 and 0.3.0-rc3; developed against 0.2.0-rc.2) |
+| DSH | `>=0.2.0-rc.2 <0.4.0 \|\| >=0.3.0-rc.5 <0.4.0` in `engines.dsh` (runtime-validated on 0.2.2-rc.2, 0.2.2-rc.1, 0.2.1, 0.3.0-rc3 and 0.3.0-rc5; developed against 0.2.0-rc.2) |
 | dsh-better-sidebar | `>= 0.4.0` (the release that introduced the `ctx.betterSidebar` registry service) |
 | Node | `>= 20` for this plugin — DSH 0.2.2 itself requires Node >= 24.9 |
 | Profile | any browser-backed DSH Web profile |
@@ -72,7 +72,7 @@ The plugin declares one peer, `@deepseek-ai/cordis@^4.0.0`, and marks it
 optional. It declares **no** `@deepseek-ai/dsh-*` peer on purpose: the host's
 startup compatibility preflight evaluates those ranges and silently disables the
 whole profile row when one fails. Its DSH version window lives in `engines.dsh`
-(`>=0.2.0-rc.2 <0.4.0`), which the same preflight evaluates with
+(`>=0.2.0-rc.2 <0.4.0 || >=0.3.0-rc.5 <0.4.0`), which the same preflight evaluates with
 `includePrerelease: true`; `0.3.0-rc3` passes. See
 [`docs/DESIGN.md`](docs/DESIGN.md) §8.
 
@@ -81,6 +81,12 @@ the right-sidebar "Task Gantt" tab rendered `v0.3.8`; Host
 `POST /dsh-task-gantt/api/ping` and `/timeline` returned 200 for the owner and
 `401` unauthenticated. The check covered the tab/render path, the single-session
 timeline and auth; a real multi-teammate Agent Team task dataset was not covered.
+
+DSH `0.3.0-rc.5` (2026-12-26, v0.3.9): the running host was read as `0.3.0-rc.5` and the
+`include:dsh-task-gantt` row is active; upstream rc.5 round 3 got 200 from
+`/dsh-task-gantt/api/ping`. The tab registers through `ctx.betterSidebar.registerTab`; the
+actual-host Gantt tab was not reopened this round (upstream round 1 residual: API 200 but
+the tab entry was not located).
 
 If `dsh-better-sidebar` is not installed, the plugin still loads and logs one
 warning; it simply has no tab to register into.
